@@ -200,7 +200,9 @@ export default function ManagementPage({ onNavigate, initialTab = "users", lang,
       await load();
     } catch (err) {
       if (isConnectivityError(err)) { reportConnectivityError(err); return; }
-      setError(lang === "ja" ? "処理に失敗しました。入力内容と通信状態を確認してください。" : friendlyNetworkMessage(err, langRef.current));
+      const message = lang === "ja" ? "処理に失敗しました。入力内容と通信状態を確認してください。" : friendlyNetworkMessage(err, langRef.current);
+      setError(message);
+      void dialog.alert(message, { title: lang === "ja" ? "処理に失敗しました" : "Action failed", headerTone: "navy" });
     } finally {
       setBusy(false);
     }

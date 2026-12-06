@@ -45,7 +45,7 @@ import { useDialog } from "./components/AppDialog";
 import { Icon } from "./components/Icon";
 import WorkflowHint from "./components/WorkflowHint";
 import { buildBomTree, compatibleSubassemblyProducts, summarizeBom } from "./lib/bom";
-import { isConnectivityError, reportConnectivityError } from "./lib/networkStatus";
+import { friendlyNetworkMessage, isConnectivityError, reportConnectivityError } from "./lib/networkStatus";
 import { userError } from "./lib/resultCodes";
 import { AppError } from "./lib/resultCodes";
 
@@ -242,9 +242,14 @@ function errorMessage(error: unknown, lang: Lang = "en") {
   if (error instanceof AppError) return userError(error, lang === "ja" ? "ja" : "en");
   if (isConnectivityError(error)) {
     reportConnectivityError(error);
-    return "";
+    return friendlyNetworkMessage(error, lang);
   }
   const details = error as { code?: string; message?: string } | null;
+  if (details?.code === "42501" && /permission denied for function next_/i.test(details.message ?? "")) {
+    return lang === "ja"
+      ? "自動採番に必要なサーバー設定でエラーが発生しました。入力内容は保持されています。データベースの権限設定を確認してください。"
+      : "The server could not generate an automatic number. Your input is preserved. The database permissions need to be corrected.";
+  }
   const message = error instanceof Error ? error.message : details?.message ?? "";
   if (/^(?:[A-Z]+-\d{3}|TypeError|PostgrestError|FunctionsHttpError|FunctionsFetchError|StorageError)(?::|$)/.test(message)) return userError(error, lang === "ja" ? "ja" : "en");
   const code = details?.code ?? "";
@@ -444,6 +449,19 @@ export default function InventoryPage({ products, onNavigate, lang, setLang }: P
   const [wipAsOf, setWipAsOf] = useState(today());
   const [wipBusy, setWipBusy] = useState(false);
   const [transferDialog, setTransferDialog] = useState<TransferDialogState | null>(null);
+  const reportedFormError = useRef("");
+  const formOpen = !!itemForm || !!purchaseForm || movementOpen || !!transferDialog;
+  useEffect(() => {
+    if (!error) { reportedFormError.current = ""; return; }
+    if (!formOpen || reportedFormError.current === error) return;
+    reportedFormError.current = error;
+    // Includes validation, upload/import, and server failures. Keep all inputs
+    // intact while presenting the explanation above the active form.
+    void dialog.alert(error, {
+      title: lang === "ja" ? "処理できませんでした" : "Action could not be completed",
+      headerTone: "navy",
+    });
+  }, [error, formOpen, dialog, lang]);
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
   const [total, setTotal] = useState(0);
@@ -550,7 +568,8 @@ export default function InventoryPage({ products, onNavigate, lang, setLang }: P
       await load();
       setNotice(success);
     } catch (err) {
-      setError(errorMessage(err, langRef.current));
+      const message = errorMessage(err, langRef.current);
+      setError(message);
     } finally {
       setBusy(false);
     }

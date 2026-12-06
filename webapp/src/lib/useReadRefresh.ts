@@ -14,20 +14,23 @@ export function useReadRefresh<T>(
 
   useEffect(() => {
     const current = createReadRefresh(async signal => {
-      callbacks.current.busy(true);
+      // Keep a response paired with the handlers that issued its request.
+      // A tab change can replace callbacks.current before this read completes.
+      const request = callbacks.current;
+      request.busy(true);
       try {
-        const data = await callbacks.current.read(signal);
+        const data = await request.read(signal);
         if (!signal.aborted) {
-          callbacks.current.apply(data);
+          request.apply(data);
           reportConnectivityRestored();
         }
       } catch (error) {
         if (!signal.aborted) {
           reportConnectivityError(error);
-          callbacks.current.fail(error);
+          request.fail(error);
         }
       } finally {
-        if (!signal.aborted) callbacks.current.busy(false);
+        if (!signal.aborted) request.busy(false);
       }
     });
     queue.current = current;

@@ -71,7 +71,8 @@ type Page =
 type DeliverySlipMode = "single" | "multiple";
 
 function preparePage(page: Page): Promise<unknown> | null {
-  if (page === "inventory") return pageLoaders.inventory().then(module => module.preloadInventoryPage());
+  // Fetch data inside the destination screen, where its skeleton and menu stay usable.
+  if (page === "inventory") return pageLoaders.inventory();
   if (page === "production-progress") return pageLoaders.productionProgress();
   if (page === "management") return pageLoaders.management();
   if (page === "profile") return pageLoaders.profile();
@@ -665,16 +666,12 @@ function UserMenuButton({ onNavigate, lang }: { onNavigate: (p: Page) => void; l
 
 function NavDrawer({ open, onClose, onNavigate, lang = "en", activePage }: { open: boolean; onClose: () => void; onNavigate: (p: Page, mode?: DeliverySlipMode, orderId?: string) => void; lang?: Lang; activePage?: Page }) {
   const { profile } = useAuth();
-  const [mounted, setMounted] = useState(open);
   useEffect(() => {
-    if (open) {
-      setMounted(true);
-      return;
-    }
-    const timer = window.setTimeout(() => setMounted(false), 190);
-    return () => window.clearTimeout(timer);
-  }, [open]);
-  if (!mounted) return null;
+    if (!open) return;
+    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [open, onClose]);
   const items = [
     { key: "navHome" as const, page: "home" as Page, icon: "home" },
     { key: "navOrderEntry" as const, page: "order-entry" as Page, icon: "file-text" },
@@ -690,9 +687,9 @@ function NavDrawer({ open, onClose, onNavigate, lang = "en", activePage }: { ope
       : []),
   ];
   return (
-    <div className={`drawer-backdrop fixed inset-0 z-50 flex ${open ? "is-open" : "is-closing"}`} aria-hidden={!open}>
+    <div className={`drawer-backdrop fixed inset-0 z-50 flex ${open ? "is-open" : "is-closing"}`} aria-hidden={!open} inert={!open}>
       <div className="absolute inset-0 bg-black/40" onClick={onClose} />
-       <nav className={`nav-drawer-panel relative h-full w-[min(18rem,88vw)] bg-white flex flex-col shadow-xl ${open ? "is-open" : "is-closing"}`}>
+       <nav aria-label={t("navTitle", lang)} className={`nav-drawer-panel relative h-full w-[min(18rem,88vw)] bg-white flex flex-col shadow-xl ${open ? "is-open" : "is-closing"}`}>
         <div className="flex items-center justify-between px-5 py-4 bg-[#1a3458] text-white">
           <span className="font-600 text-base">{t("navTitle", lang)}</span>
           <button onClick={onClose} className="p-1 rounded hover:bg-white/20 cursor-pointer" aria-label={lang === "ja" ? "閉じる" : "Close"}>
@@ -4658,12 +4655,13 @@ export default function App({ lang, setLang }: { lang: Lang; setLang: (lang: Lan
   }, [orders]);
 
   if (dataState === "loading") {
-    return <PageLoading page={page} lang={lang} />;
+    return <AppShell onNavigate={navigate} title={t("appTitle", lang)} activePage={page} lang={lang} setLang={setLang}><PageLoading page={page} lang={lang} showHeader={false} /></AppShell>;
   }
 
   if (dataState === "error") {
     return (
-      <div className="flex items-center justify-center h-full bg-[#f5f6f8] p-8" style={{ fontFamily: "'Work Sans', system-ui, sans-serif" }}>
+      <AppShell onNavigate={navigate} title={t("appTitle", lang)} activePage={page} lang={lang} setLang={setLang}>
+      <div className="flex flex-1 items-center justify-center bg-[#f5f6f8] p-8" style={{ fontFamily: "'Work Sans', system-ui, sans-serif" }}>
         <div className="w-full max-w-lg rounded-lg border border-red-200 bg-white p-6 shadow-sm">
           <div className="flex items-start gap-3">
             <Icon name="alert-triangle" size={20} className="mt-0.5 shrink-0 text-red-600" />
@@ -4678,6 +4676,7 @@ export default function App({ lang, setLang }: { lang: Lang; setLang: (lang: Lan
           </div>
         </div>
       </div>
+      </AppShell>
     );
   }
 
@@ -4706,7 +4705,7 @@ export default function App({ lang, setLang }: { lang: Lang; setLang: (lang: Lan
             </div>
           </AppShell>
         )}>
-      <Suspense fallback={<PageLoading page={page} lang={lang} />}>
+      <Suspense fallback={<AppShell onNavigate={navigate} title={t("appTitle", lang)} activePage={page} lang={lang} setLang={setLang}><PageLoading page={page} lang={lang} showHeader={false} /></AppShell>}>
       <div key={page} className={`route-stage flex-1 min-h-0 overflow-hidden ${routeDirection === "back" ? "route-back" : "route-forward"}`}>
         {page === "home"           && <HomePage orders={dedupedOrders} onNavigate={navigate} onOpenScan={openScan} lang={lang} setLang={setLang} />}
         {page === "order-entry"    && <OrderEntryPage orders={dedupedOrders} setOrders={setOrders} clients={clients} products={products} onNavigate={navigate} onOpenScan={openScan} lang={lang} setLang={setLang} {...sharedScan} />}

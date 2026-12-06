@@ -1,44 +1,8 @@
-import { useEffect, useState } from "react";
-import { useGlobalLoading, useLoadingScope } from "../lib/loading";
+import { useLoadingScope } from "../lib/loading";
 
-export default function LoadingDialog({ active, lang, label }: {
-  active: boolean;
-  lang: "ja" | "en";
-  label?: string;
-}) {
-  const [visible, setVisible] = useState(false);
-
-  useEffect(() => {
-    if (!active) {
-      setVisible(false);
-      return;
-    }
-    const timer = window.setTimeout(() => setVisible(true), 350);
-    return () => window.clearTimeout(timer);
-  }, [active]);
-
-  if (!visible) return null;
-  return (
-    <div className="pointer-events-none fixed bottom-4 right-4 z-[100] flex justify-end px-3" role="presentation">
-      <div role="status" aria-live="polite" className="popup-panel flex min-w-56 items-center gap-3 rounded border border-slate-200 bg-white/95 px-4 py-2.5 text-sm font-600 text-slate-700 shadow-md backdrop-blur-sm">
-        <span className="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-slate-200 border-t-[#0d7377]" />
-        <span>{label ?? (lang === "ja" ? "処理中です。しばらくお待ちください…" : "Please wait, this is taking a moment…")}</span>
-      </div>
-    </div>
-  );
-}
-
-export function GlobalLoadingDialog() {
-  const active = useGlobalLoading();
-  const lang = localStorage.getItem("kiyometa-language") === "en" ? "en" : "ja";
-  return <LoadingDialog active={active} lang={lang} />;
-}
-
-// Drop-in replacement for the old ad-hoc full-page loaders ("Loading module…",
-// the blank auth boot screen). It paints the neutral app background and
-// registers itself as a loading scope, so the delayed, non-blocking progress
-// notice also appears during module (lazy route) loads and the session check.
-export function PageLoading({ page = "home", lang: requestedLang }: { page?: string; lang?: "ja" | "en" } = {}) {
+// Data placeholders only. Authenticated callers keep the real AppShell around
+// this content so the navigation menu stays usable during cold loads.
+export function PageLoading({ page = "home", lang: requestedLang, showHeader = true }: { page?: string; lang?: "ja" | "en"; showHeader?: boolean } = {}) {
   useLoadingScope(true);
   const lang = requestedLang ?? (localStorage.getItem("kiyometa-language") === "en" ? "en" : "ja");
   const labels: Record<string, [string, string]> = {
@@ -54,11 +18,11 @@ export function PageLoading({ page = "home", lang: requestedLang }: { page?: str
   const isDashboard = page === "home";
   const isDocument = page === "invoice" || page === "delivery-slip";
   return <main role="status" aria-live="polite" className="flex h-full min-h-48 w-full flex-col bg-[#f5f6f8]">
-    <header className="flex h-14 shrink-0 items-center gap-3 bg-[#1a3458] px-4 text-white">
+    {showHeader && <header className="flex h-14 shrink-0 items-center gap-3 bg-[#1a3458] px-4 text-white">
       <span className="h-8 w-8 rounded bg-white/15" />
       <span className="text-sm font-600">Kiyometa Order Management</span>
       <span className="ml-auto h-8 w-20 rounded bg-white/10" />
-    </header>
+    </header>}
     <section className="flex-1 overflow-hidden p-4 sm:p-6">
       <div className="mx-auto max-w-7xl">
         <div className="mb-4 flex min-h-12 items-center justify-between gap-4">

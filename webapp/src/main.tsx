@@ -2,7 +2,6 @@ import React from 'react'
 import ReactDOM from 'react-dom/client'
 import AuthGate from './AuthGate'
 import './index.css'
-import { GlobalLoadingDialog } from './components/LoadingDialog'
 
 // Production HTTPS/localhost builds cache all page chunks, so a previously
 // opened tablet app can reopen its draft screens without a connection.
@@ -12,7 +11,6 @@ if (import.meta.env.PROD && 'serviceWorker' in navigator) {
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <GlobalLoadingDialog />
     <AuthGate />
   </React.StrictMode>,
 )

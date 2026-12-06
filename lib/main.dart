@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -15,8 +16,10 @@ import 'package:webview_flutter_android/webview_flutter_android.dart';
 // development PC with `adb reverse`, so this URL does not depend on Wi-Fi IPs.
 // Build a production APK with:
 //   flutter build apk --release --dart-define=APP_URL=https://...your-host.../
-const String kServerUrl =
-    String.fromEnvironment('APP_URL', defaultValue: 'http://127.0.0.1:5173');
+const String kServerUrl = String.fromEnvironment(
+  'APP_URL',
+  defaultValue: 'http://127.0.0.1:5173',
+);
 
 // Native capabilities the embedded web app calls through the KiyometaAndroid
 // JavaScript channel: saving exports (CSV/Excel) and printing documents.
@@ -58,6 +61,29 @@ class _WebViewHomeState extends State<WebViewHome> with WidgetsBindingObserver {
   bool _loading = true;
   String? _error;
   bool _pageLoaded = false;
+  Timer? _loadTimer;
+  bool _loadFailed = false;
+
+  void _beginPageLoad() {
+    if (!mounted) return;
+    _loadTimer?.cancel();
+    setState(() {
+      _loading = true;
+      _error = null;
+      _loadFailed = false;
+      _pageLoaded = false;
+    });
+    // A missing WebView completion callback must never leave a spinner forever.
+    _loadTimer = Timer(const Duration(seconds: 20), () {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error =
+            'The page is taking longer to load. Check your connection. '
+            'You can keep using any content already shown, or retry.';
+      });
+    });
+  }
 
   @override
   void initState() {
@@ -67,25 +93,26 @@ class _WebViewHomeState extends State<WebViewHome> with WidgetsBindingObserver {
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setNavigationDelegate(
         NavigationDelegate(
-          onPageStarted: (_) => setState(() {
-            _loading = true;
-            _error = null;
-            _pageLoaded = false;
-          }),
-          onPageFinished: (_) => setState(() {
-            _loading = false;
-            _pageLoaded = true;
-          }),
+          onPageStarted: (_) => _beginPageLoad(),
+          onPageFinished: (_) {
+            if (!mounted) return;
+            _loadTimer?.cancel();
+            setState(() {
+              _loading = false;
+              _pageLoaded = !_loadFailed;
+              if (!_loadFailed) _error = null;
+            });
+          },
           onWebResourceError: (error) {
             // An API/image failure must not replace the live WebView and its
             // draft fields with a page-load error screen.
             if (error.isForMainFrame != true || !mounted) return;
+            _loadTimer?.cancel();
             setState(() {
-            _loading = false;
-            _error =
-                'Failed to load $kServerUrl\n(${error.description})\n\n'
-                'Run the app through option 4 so the project runner can start '
-                'the web server and connect it to the Android emulator.';
+              _loadFailed = true;
+              _loading = false;
+              _error =
+                  'The page could not be loaded. Check your connection and retry.';
             });
           },
         ),
@@ -110,8 +137,9 @@ class _WebViewHomeState extends State<WebViewHome> with WidgetsBindingObserver {
       onMessageReceived: _onBridgeMessage,
     );
 
-    controller.loadRequest(Uri.parse(kServerUrl));
     _controller = controller;
+    _beginPageLoad();
+    controller.loadRequest(Uri.parse(kServerUrl));
   }
 
   Future<void> _onBridgeMessage(JavaScriptMessage message) async {
@@ -210,7 +238,10 @@ class _WebViewHomeState extends State<WebViewHome> with WidgetsBindingObserver {
   static bool _isHeifContainer(Uint8List bytes) {
     if (bytes.length < 12) return false;
     // ISO BMFF: 4-byte size, then 'ftyp' at offset 4.
-    if (bytes[4] != 0x66 || bytes[5] != 0x74 || bytes[6] != 0x79 || bytes[7] != 0x70) {
+    if (bytes[4] != 0x66 ||
+        bytes[5] != 0x74 ||
+        bytes[6] != 0x79 ||
+        bytes[7] != 0x70) {
       return false;
     }
     final brand = bytes.sublist(8, 12);
@@ -247,8 +278,7 @@ class _WebViewHomeState extends State<WebViewHome> with WidgetsBindingObserver {
         buffer.dispose();
         return sourcePath;
       }
-      final scale =
-          needsDownscale ? _maxImageDimension / longest : 1.0;
+      final scale = needsDownscale ? _maxImageDimension / longest : 1.0;
       descriptor.dispose();
       buffer.dispose();
 
@@ -263,7 +293,8 @@ class _WebViewHomeState extends State<WebViewHome> with WidgetsBindingObserver {
       if (data == null) return sourcePath;
       final target = File('$sourcePath.decoded.png');
       await target.writeAsBytes(
-          data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes));
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+      );
       return target.path;
     } catch (_) {
       return sourcePath;
@@ -295,6 +326,7 @@ class _WebViewHomeState extends State<WebViewHome> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _loadTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -307,17 +339,16 @@ class _WebViewHomeState extends State<WebViewHome> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed || !_pageLoaded) return;
     try {
-      _controller.runJavaScript("window.dispatchEvent(new Event('kiyometa-resume'))");
+      _controller.runJavaScript(
+        "window.dispatchEvent(new Event('kiyometa-resume'))",
+      );
     } catch (_) {
       // WebView not ready for scripting; the poll and visibility listeners cover it.
     }
   }
 
   Future<void> _reload() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+    _beginPageLoad();
     await _controller.reload();
   }
 
@@ -327,36 +358,41 @@ class _WebViewHomeState extends State<WebViewHome> with WidgetsBindingObserver {
       body: SafeArea(
         child: Stack(
           children: [
-            if (_error == null) WebViewWidget(controller: _controller),
-            if (_loading && _error == null)
-              const Center(child: CircularProgressIndicator()),
+            WebViewWidget(controller: _controller),
+            if (_loading)
+              const Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: IgnorePointer(
+                  child: LinearProgressIndicator(minHeight: 2),
+                ),
+              ),
             if (_error != null)
-              Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(12),
-                        child: Image.asset(
-                          'assets/branding/kiyometa-logo.png',
-                          width: 72,
-                          height: 72,
-                          fit: BoxFit.cover,
+              Positioned(
+                bottom: 8,
+                left: 8,
+                right: 8,
+                child: Material(
+                  elevation: 3,
+                  color: const Color(0xFFFFFBEB),
+                  borderRadius: BorderRadius.circular(4),
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Row(
+                      children: [
+                        Expanded(child: Text(_error!)),
+                        TextButton(
+                          onPressed: _reload,
+                          child: const Text('Retry'),
                         ),
-                      ),
-                      const SizedBox(height: 12),
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 520),
-                        child: Text(_error!, textAlign: TextAlign.center),
-                      ),
-                      const SizedBox(height: 16),
-                      FilledButton(
-                        onPressed: _reload,
-                        child: const Text('Retry'),
-                      ),
-                    ],
+                        IconButton(
+                          tooltip: 'Close',
+                          onPressed: () => setState(() => _error = null),
+                          icon: const Icon(Icons.close),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),

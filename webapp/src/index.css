@@ -48,17 +48,20 @@ body {
 }
 
 .nav-drawer-panel {
-  transition: transform 180ms cubic-bezier(.2,.75,.25,1), opacity 150ms ease;
+  transition: transform 160ms cubic-bezier(.2,.75,.25,1);
   will-change: transform;
 }
 
 .drawer-backdrop {
-  transition: opacity 160ms ease;
+  visibility: hidden;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 120ms ease, visibility 0s linear 160ms;
 }
-.drawer-backdrop.is-open { opacity: 1; animation: popup-fade-in 160ms ease-out both; }
+.drawer-backdrop.is-open { visibility: visible; pointer-events: auto; opacity: 1; transition-delay: 0s; }
 .drawer-backdrop.is-closing { opacity: 0; pointer-events: none; }
-.nav-drawer-panel.is-open { transform: translateX(0); animation: drawer-enter 180ms cubic-bezier(.2,.75,.25,1) both; }
-.nav-drawer-panel.is-closing { transform: translateX(-100%); opacity: .96; }
+.nav-drawer-panel.is-open { transform: translate3d(0, 0, 0); }
+.nav-drawer-panel.is-closing { transform: translate3d(-100%, 0, 0); }
 
 .nav-item {
   transition: background-color 120ms ease, transform 120ms ease;
