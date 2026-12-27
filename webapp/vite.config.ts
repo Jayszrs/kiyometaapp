@@ -33,7 +33,7 @@ self.addEventListener('fetch', event => {
     },
   },
   server: {
-    host: true,
+    host: '127.0.0.1',
     port: 5173,
     proxy: {
       '/ocr': 'http://127.0.0.1:8787',

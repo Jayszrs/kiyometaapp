@@ -11,6 +11,7 @@ cd ocr-service
 python3 -m venv .venv
 ./.venv/bin/pip install -r requirements.txt
 ./.venv/bin/python prepare_models.py
+export SUPABASE_JWKS_URL="https://YOUR_PROJECT_REF.supabase.co/auth/v1/.well-known/jwks.json"
 ./.venv/bin/uvicorn main:app --host 127.0.0.1 --port 8787
 ```
 
@@ -78,6 +79,9 @@ Uploads are bounded so a single request cannot exhaust the server:
 | `MAX_PAGE_PIXELS` | `20000000` | ~20 MP per rasterized page |
 | `OCR_MAX_CONCURRENT` | `2` | Concurrent `/ocr` requests |
 | `OCR_LOG_ENDPOINT` | `0` | Set to `1` to expose `POST /log` |
+| `OCR_ENV` | `production` | Authentication can only be disabled in `development` or `test`. |
+| `OCR_REQUIRE_AUTH` | `1` | Set to `0` only for isolated local development with `OCR_ENV=development`. |
+| `SUPABASE_JWKS_URL` | unset | HTTPS key endpoint. Required unless `SUPABASE_JWT_SECRET` is set. Missing authentication configuration stops startup. |
 | `CORS_ORIGINS` | unset | Unset sends no CORS headers, so other origins are blocked. The web app is same-origin behind the proxy and needs none. |
 
 ## Deployment (BSD / Linux VPS)

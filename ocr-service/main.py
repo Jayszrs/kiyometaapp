@@ -57,6 +57,7 @@ from prepare_models import model_path
 from recognition import recognize_page
 from jobs import OcrJobs, JobsBusy, JobStopped
 from diagnostics import write_event
+from auth_config import validate_auth_config
 
 logging.basicConfig(
     level=logging.INFO,
@@ -76,7 +77,6 @@ JWT_SECRET = os.environ.get("SUPABASE_JWT_SECRET", "").strip()
 JWKS_URL = os.environ.get("SUPABASE_JWKS_URL", "").strip()
 JWT_AUDIENCE = os.environ.get("SUPABASE_JWT_AUDIENCE", "").strip()
 REQUIRE_AUTH = os.environ.get("OCR_REQUIRE_AUTH", "1") != "0"
-REQUIRE_AUTH = REQUIRE_AUTH and bool(JWT_SECRET or JWKS_URL)
 if not REQUIRE_AUTH:
     # Fail loudly at boot rather than silently serving public requests. The
     # override exists for local development against a copy of the data.
@@ -87,6 +87,9 @@ if not REQUIRE_AUTH:
 
 @asynccontextmanager
 async def lifespan(app):
+    validate_auth_config(
+        REQUIRE_AUTH, JWT_SECRET, JWKS_URL, os.environ.get("OCR_ENV", "production")
+    )
     try:
         yield
     finally:
@@ -434,6 +437,9 @@ def verify_access_token(token: str) -> dict:
     except (ValueError, binascii.Error) as exc:
         raise HTTPException(status_code=401, detail="Invalid session token.") from exc
 
+    if not isinstance(header, dict) or not isinstance(payload, dict):
+        raise HTTPException(status_code=401, detail="Invalid session token.")
+
     alg = header.get("alg")
     # "none" and any algorithm the project does not use are rejected outright,
     # otherwise a caller could present an unsigned token.
@@ -480,6 +486,8 @@ def require_user(request: Request) -> str:
         if exc.status_code == 503:
             raise
         raise HTTPException(status_code=401, detail="Sign in to use OCR.") from exc
+    except (ValueError, TypeError, KeyError, binascii.Error):
+        raise HTTPException(status_code=401, detail="Sign in to use OCR.") from None
 
 
 class LineOut(BaseModel):

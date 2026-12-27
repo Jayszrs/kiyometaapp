@@ -12,7 +12,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 let fixtureNumber = 0;
 
 async function fixture() {
-  const states = [], requests = [];
+  const states = [], requests = [], signIns = [];
   let cleanup, authEvent;
   const bootstrap = deferred();
   const react = {
@@ -24,8 +24,10 @@ async function fixture() {
     auth: {
       getSession: () => bootstrap.promise,
       getUser: async () => ({ data: {}, error: null }),
+      signInWithPassword: async credentials => { signIns.push(credentials); return { error: null }; },
       onAuthStateChange: callback => { authEvent = callback; return { data: { sub: null, subscription: { unsubscribe() {} } } }; },
     },
+    rpc: () => { throw new Error('login must not call a public username lookup RPC'); },
     from: () => {
       const result = deferred();
       const request = { result, owner: '', signal: null };
@@ -45,18 +47,33 @@ async function fixture() {
     .replace(/import \{[^\n]+\} from "react";/, 'const { createContext, useContext, useEffect, useState } = globalThis.__authLifecycleFixture.react;')
     .replace('import { supabase } from "./supabaseClient";', 'const { supabase } = globalThis.__authLifecycleFixture;')
     .replace('import { refreshProcessContext, startProcess, traceQuery } from "./diagnostics";', 'const refreshProcessContext = async () => {}; const startProcess = () => "test-process"; const traceQuery = query => query;')
-    .replace('import { readRecovery, writeRecovery } from "./recoveryStorage";', 'const readRecovery = () => undefined; const writeRecovery = () => {};')
+    .replace('import { clearRecoveryForOwner, readRecovery, writeRecovery } from "./recoveryStorage";', 'const clearRecoveryForOwner = () => {}; const readRecovery = () => undefined; const writeRecovery = () => {};')
+    .replace('import { clearOcrRecovery } from "./ocrClient";', 'const clearOcrRecovery = () => {};')
     .replace(/import \{[\s\S]*?getOperationsBackendStatus,[\s\S]*?\} from "\.\/backendStatus";/, 'const getOperationsBackendStatus = () => "ready"; const isMissingOperationsSchema = () => false; const markOperationsMigrationRequired = () => {};');
   const { outputText } = ts.transpileModule(source + `\n// fixture ${fixtureNumber++}`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 },
   });
   const module = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`);
   module.useSession();
-  return { states, requests, bootstrap, event: (...args) => authEvent(...args), dispose: () => cleanup() };
+  return { states, requests, signIns, module, bootstrap, event: (...args) => authEvent(...args), dispose: () => cleanup() };
 }
 
 const session = id => ({ user: { id, email: `${id}@example.invalid`, user_metadata: {} } });
 const row = id => ({ data: { id, username: id, display_name: id, role: 'operator', active: true }, error: null });
+
+test('username login uses the stable internal email alias without an anonymous lookup', async () => {
+  const f = await fixture();
+  await f.module.signIn('Operator', 'test-password');
+  assert.deepEqual(f.signIns, [{ email: 'operator@kiyometa.app', password: 'test-password' }]);
+  f.dispose();
+});
+
+test('email login preserves the stored email for legacy accounts', async () => {
+  const f = await fixture();
+  await f.module.signIn('Legacy.User@example.org', 'test-password');
+  assert.deepEqual(f.signIns, [{ email: 'legacy.user@example.org', password: 'test-password' }]);
+  f.dispose();
+});
 
 test('bootstrap validates the session and reads its profile once despite INITIAL_SESSION', async () => {
   const f = await fixture();

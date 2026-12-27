@@ -18,8 +18,8 @@ COPY main.py recognition.py jobs.py diagnostics.py ./
 # on "*".
 #
 # The OCR routes verify a Supabase access token, so one of these must be set at
-# run time or the service starts with authentication disabled and logs a
-# warning: -e SUPABASE_JWT_SECRET=... or -e SUPABASE_JWKS_URL=...
+# run time or startup fails: -e SUPABASE_JWT_SECRET=... or
+# -e SUPABASE_JWKS_URL=...
 ENV MAX_PDF_PAGES=3
 
 EXPOSE 8787

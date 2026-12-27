@@ -5,12 +5,13 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, kReleaseMode;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
+import 'navigation_policy.dart';
 
 // The tablet runner maps this emulator-local port to the Vite server on the
 // development PC with `adb reverse`, so this URL does not depend on Wi-Fi IPs.
@@ -18,7 +19,9 @@ import 'package:webview_flutter_android/webview_flutter_android.dart';
 //   flutter build apk --release --dart-define=APP_URL=https://...your-host.../
 const String kServerUrl = String.fromEnvironment(
   'APP_URL',
-  defaultValue: 'http://127.0.0.1:5173',
+  defaultValue: kReleaseMode
+      ? 'https://kiyometa.smartbsd.my.id'
+      : 'http://127.0.0.1:5173',
 );
 
 // Native capabilities the embedded web app calls through the KiyometaAndroid
@@ -28,6 +31,15 @@ final GlobalKey<ScaffoldMessengerState> _messengerKey =
     GlobalKey<ScaffoldMessengerState>();
 
 void main() {
+  if (!isTrustedAppUrl(
+    kServerUrl,
+    kServerUrl,
+    allowDevelopmentHttp: !kReleaseMode,
+  )) {
+    throw StateError(
+      'APP_URL must use HTTPS. Local HTTP is only allowed in development.',
+    );
+  }
   runApp(const KiyometaApp());
 }
 
@@ -93,6 +105,14 @@ class _WebViewHomeState extends State<WebViewHome> with WidgetsBindingObserver {
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setNavigationDelegate(
         NavigationDelegate(
+          onNavigationRequest: (request) =>
+              isTrustedAppUrl(
+                request.url,
+                kServerUrl,
+                allowDevelopmentHttp: !kReleaseMode,
+              )
+              ? NavigationDecision.navigate
+              : NavigationDecision.prevent,
           onPageStarted: (_) => _beginPageLoad(),
           onPageFinished: (_) {
             if (!mounted) return;
@@ -143,6 +163,18 @@ class _WebViewHomeState extends State<WebViewHome> with WidgetsBindingObserver {
   }
 
   Future<void> _onBridgeMessage(JavaScriptMessage message) async {
+    final currentUrl = await _controller.currentUrl();
+    if (currentUrl == null ||
+        !isTrustedAppUrl(
+          currentUrl,
+          kServerUrl,
+          allowDevelopmentHttp: !kReleaseMode,
+        )) {
+      return;
+    }
+    if (message.message.length > 40 * 1024 * 1024) {
+      return;
+    }
     Map<String, dynamic> data;
     try {
       data = jsonDecode(message.message) as Map<String, dynamic>;

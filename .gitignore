@@ -59,6 +59,12 @@ app.*.map.json
 .claude/
 .agents/
 
+# Local security tooling and private assessment data
+/.tools/cyberstrike/node_modules/
+/.tools/security-audit/
+/.cyberstrike/
+/security-reports/
+
 # Agent working notes (specs, plans, constraint files)
 CONSTRAINTS.md
 
@@ -66,3 +72,16 @@ CONSTRAINTS.md
 /server/.env.local
 /server/.env.local.*
 !/server/.env.local.example
+
+# Credentials and Python tooling
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+**/.venv/
+**/.pytest_cache/
+
+# Local CyberStrike developer installation
+/.tools/cyberstrike/

@@ -2,7 +2,8 @@ import { createContext, useContext, useEffect, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { supabase } from "./supabaseClient";
 import { refreshProcessContext, startProcess, traceQuery } from "./diagnostics";
-import { readRecovery, writeRecovery } from "./recoveryStorage";
+import { clearRecoveryForOwner, readRecovery, writeRecovery } from "./recoveryStorage";
+import { clearOcrRecovery } from "./ocrClient";
 import {
   getOperationsBackendStatus,
   isMissingOperationsSchema,
@@ -201,12 +202,10 @@ export function useSession() {
 export async function signIn(identity: string, password: string) {
   const processId = startProcess("auth.login");
   const normalized = identity.trim().toLowerCase();
-  let email = normalized;
-
-  if (!normalized.includes("@")) {
-    const { data } = await traceQuery(supabase.rpc("resolve_login_email", { p_username: normalized }), processId, "auth.resolve_login");
-    email = typeof data === "string" && data ? data : `${normalized}@kiyometa.app`;
-  }
+  // Standard accounts use the stable internal email alias. Accounts whose
+  // stored login email differs can sign in with that existing email directly.
+  // This avoids exposing an anonymous username-to-email lookup RPC.
+  const email = normalized.includes("@") ? normalized : `${normalized}@kiyometa.app`;
 
   const { error } = await supabase.auth.signInWithPassword({ email, password });
   if (error) throw error;
@@ -227,6 +226,8 @@ export async function signIn(identity: string, password: string) {
 
 export async function signOut() {
   const processId = startProcess("auth.logout");
+  const { data: currentSession } = await supabase.auth.getSession();
+  const owner = currentSession.session?.user.id;
   if (getOperationsBackendStatus() === "ready") {
     try {
       await traceQuery(supabase.rpc("record_audit_event", {
@@ -239,4 +240,8 @@ export async function signOut() {
     }
   }
   await supabase.auth.signOut();
+  if (owner) {
+    clearRecoveryForOwner(owner);
+    clearOcrRecovery(owner);
+  }
 }

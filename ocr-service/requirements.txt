@@ -3,9 +3,10 @@ uvicorn[standard]>=0.30
 python-multipart>=0.0.9
 rapidocr-onnxruntime==1.4.4
 pymupdf>=1.24
-opencv-python-headless>=4.9
+# RapidOCR requires opencv-python. Installing headless as well overlaps cv2 files.
+opencv-python>=4.9
 numpy>=1.26
-pillow>=11.1,<13
+pillow==13.0.0
 pillow-heif>=1.8,<2
 # Verifies the Supabase access token signature when SUPABASE_JWKS_URL is used.
 cryptography>=42

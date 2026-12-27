@@ -5,7 +5,7 @@ const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-process-id, x-parent-process-id, x-request-id, x-process-operation, x-device-id, x-app-release, x-session-id",
 };
-const defaultDiagnosticsUrl = "https://kiyometa.smartbsd.my.id/ocr/diagnostics";
+const defaultDiagnosticsUrl = "https://kiyomeya.cimuning.com/ocr/diagnostics";
 
 type Role = "administrator" | "operator";
 
@@ -66,8 +66,8 @@ function publicError(status: number, code: string) {
 
 // Leaked-password guard, same purpose as the paid Supabase Auth toggle but
 // calling HIBP's keyless k-anonymity API directly: only the first 5 hex chars
-// of the password's SHA-1 leave this server. -1 (unreachable) fails open so a
-// HIBP outage never blocks account creation.
+// of the password's SHA-1 leave this server. If the lookup is unavailable,
+// account creation and password reset wait until the check can run.
 const kRangeUrl = "https://api.pwnedpasswords.com/range/";
 async function breachedPasswordCount(password: string, trace: Parameters<typeof tracedFetch>[2]): Promise<number> {
   try {
@@ -91,7 +91,8 @@ async function breachedPasswordCount(password: string, trace: Parameters<typeof 
 
 async function rejectBreachedPassword(password: string, trace: Parameters<typeof tracedFetch>[2]): Promise<Response | null> {
   const breached = await breachedPasswordCount(password, trace);
-  if (breached <= 0) return null;
+  if (breached < 0) return json({ error: "Password safety check is unavailable. Try again later." }, 503);
+  if (breached === 0) return null;
   return json({
     error: `This password appears in ${breached} known data breaches. Choose a different password.`,
   }, 400);
@@ -167,7 +168,7 @@ serve(async (request) => {
       const breached = await rejectBreachedPassword(password, trace);
       if (breached) return breached;
 
-      const email = `${username}@users.kiyometa.local`;
+      const email = `${username}@kiyometa.app`;
       const { data: created, error: createError } = await adminClient.auth.admin.createUser({
         email,
         password,

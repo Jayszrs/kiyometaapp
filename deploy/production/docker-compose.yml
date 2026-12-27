@@ -9,12 +9,17 @@ services:
     image: kiyometa-ocr:latest
     container_name: kiyometa-ocr
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
     environment:
+      OCR_ENV: production
+      OCR_REQUIRE_AUTH: "1"
       MAX_PDF_PAGES: 3
       MAX_UPLOAD_MB: 25
       OCR_MAX_CONCURRENT: 2
       SUPABASE_JWT_SECRET: ${JWT_SECRET}
-      SUPABASE_JWKS_URL: ${VITE_SUPABASE_URL}/auth/v1/.well-known/jwks.json
+      SUPABASE_JWKS_URL: ${VITE_SUPABASE_URL:?Set VITE_SUPABASE_URL}/auth/v1/.well-known/jwks.json
       APP_RELEASE: ${APP_RELEASE:-unknown}
     mem_limit: 2500m
     volumes:

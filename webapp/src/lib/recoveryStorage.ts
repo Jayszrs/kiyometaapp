@@ -22,3 +22,13 @@ export function removeRecovery(owner: string, slot: string): void {
   localStorage.removeItem(recoveryKey(owner, slot));
   if (slot === "ocr-job") window.dispatchEvent(new Event("kiyometa-ocr-recovery"));
 }
+
+export function clearRecoveryForOwner(owner: string): void {
+  if (!owner) return;
+  const prefix = `kiyometa.recovery.v1:${owner}:`;
+  for (let index = localStorage.length - 1; index >= 0; index--) {
+    const key = localStorage.key(index);
+    if (key?.startsWith(prefix)) localStorage.removeItem(key);
+  }
+  window.dispatchEvent(new Event("kiyometa-ocr-recovery"));
+}

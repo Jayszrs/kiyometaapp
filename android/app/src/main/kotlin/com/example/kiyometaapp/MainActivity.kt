@@ -65,6 +65,12 @@ class MainActivity : FlutterActivity() {
     // app) using MediaStore on Android 10+, so no storage permission is needed.
     // Older devices fall back to the app-specific external directory.
     private fun saveToDownloads(name: String, mime: String, bytes: ByteArray): String {
+        require(name.isNotBlank() && name.length <= 180 &&
+            name != "." && name != ".." &&
+            name.none { it == '/' || it == '\\' || it.code < 32 }) {
+            "Invalid download filename"
+        }
+        require(bytes.size <= 30 * 1024 * 1024) { "Download exceeds size limit" }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = applicationContext.contentResolver
             val values = ContentValues().apply {

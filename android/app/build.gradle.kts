@@ -5,6 +5,13 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val releaseKeystore = System.getenv("KIYOMETA_RELEASE_KEYSTORE")
+val releaseStorePassword = System.getenv("KIYOMETA_RELEASE_STORE_PASSWORD")
+val releaseKeyAlias = System.getenv("KIYOMETA_RELEASE_KEY_ALIAS")
+val releaseKeyPassword = System.getenv("KIYOMETA_RELEASE_KEY_PASSWORD")
+val hasReleaseSigning = listOf(releaseKeystore, releaseStorePassword, releaseKeyAlias, releaseKeyPassword)
+    .all { !it.isNullOrBlank() }
+
 android {
     namespace = "com.example.kiyometaapp"
     compileSdk = flutter.compileSdkVersion
@@ -30,11 +37,22 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseKeystore!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // Release artifacts must be signed with a dedicated production key.
+            // Configure signing in a trusted build environment before distribution.
+            signingConfig = if (hasReleaseSigning) signingConfigs.getByName("release") else null
         }
     }
 }
