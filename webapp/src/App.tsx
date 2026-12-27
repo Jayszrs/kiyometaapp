@@ -8,6 +8,7 @@ import { readRecovery, writeRecovery } from "./lib/recoveryStorage";
 import { saveOrderDurably, QueuedOrderError } from "./lib/orderOutbox";
 import { genUUID } from "./lib/uuid";
 import { addDaysJST, dateFromISO, endOfMonthJST, todayJST } from "./lib/date";
+import { getScheduleCalendarDays, getScheduleCalendarRange } from "./lib/calendarRange";
 import { allowedTransitions, PROGRESS_CANCELLED, transitionRejection } from "./lib/orderStatus";
 import { runOcr, OcrError, getOcrRecovery, clearOcrRecovery, type OcrLine, type OcrProgress } from "./lib/ocrClient";
 import { parseQuotation, type ScanFillData } from "./lib/parseQuotation";
@@ -3949,7 +3950,7 @@ function SchedulePage({ orders: _orders, setOrders, products, onNavigate, lang, 
 }) {
   const { profile } = useAuth();
   const dialog = useDialog();
-  const [currentDate, setCurrentDate] = useState(new Date("2025-11-01"));
+  const [currentDate, setCurrentDate] = useState(() => dateFromISO(todayJST()));
   const [headcount, setHeadcount] = useState(3);
   const [selectedId, setSelectedId] = useDurableState<string | null>("schedule-selection", null);
   const [viewMode, setViewMode] = useState<"1W" | "2W" | "3W" | "6W">("6W");
@@ -3972,19 +3973,12 @@ const [calendarLoading, setCalendarLoading] = useState(true);
 
   useEffect(() => {
     const controller = new AbortController();
-    const year = currentDate.getFullYear();
-    const month = currentDate.getMonth();
-    const first = new Date(year, month, 1);
-    first.setDate(first.getDate() - first.getDay());
-    const days = viewMode === "1W" ? 7 : viewMode === "2W" ? 14 : viewMode === "3W" ? 21 : 42;
-    const last = new Date(first);
-    last.setDate(last.getDate() + days - 1);
-    const date = (value: Date) => `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}-${String(value.getDate()).padStart(2, "0")}`;
+    const range = getScheduleCalendarRange(currentDate, viewMode);
     const statuses = Object.entries(statusFilter).filter(([, enabled]) => enabled).map(([status]) => status);
-setCalendarLoading(true);
-    void fetchOrdersForRange({ fromDate: date(first), toDate: date(last), statuses, signal: controller.signal })
-.then(rows => { setCalendarOrders(rows); setCalendarLoading(false); })
-.catch(error => { if (!controller.signal.aborted) { reportConnectivityError(error); setCalendarLoading(false); } });
+    setCalendarLoading(true);
+    void fetchOrdersForRange({ fromDate: range.fromDate, toDate: range.toDate, statuses, signal: controller.signal })
+      .then(rows => { setCalendarOrders(rows); setCalendarLoading(false); })
+      .catch(error => { if (!controller.signal.aborted) { reportConnectivityError(error); setCalendarLoading(false); } });
     return () => controller.abort();
   }, [currentDate, viewMode, statusFilter]);
 
@@ -4010,39 +4004,33 @@ setCalendarLoading(true);
     clearSelection();
   };
 
-  const changeMonth = (delta: number) => {
-    setCurrentDate(prev => new Date(prev.getFullYear(), prev.getMonth() + delta, 1));
+  const changeCalendarRange = (delta: number) => {
+    setCurrentDate(previous => {
+      if (viewMode === "6W") return new Date(previous.getFullYear(), previous.getMonth() + delta, 1);
+      const step = Number.parseInt(viewMode, 10) * 7;
+      const next = new Date(previous);
+      next.setDate(next.getDate() + delta * step);
+      return next;
+    });
     clearSelection();
-  };
-
-  const toISO = (d: Date) => {
-    const dd = new Date(d);
-    dd.setMinutes(dd.getMinutes() - dd.getTimezoneOffset());
-    return dd.toISOString().split("T")[0];
   };
 
   const year = currentDate.getFullYear();
   const month = currentDate.getMonth();
-  const daysInMonth = new Date(year, month + 1, 0).getDate();
-  const firstDay = new Date(year, month, 1).getDay();
-  const prevDays = new Date(year, month, 0).getDate();
-
-  const calendarDays: { day: number; isCurrentMonth: boolean; dateStr: string }[] = [];
-  for (let i = 0; i < firstDay; i++) {
-    const d = prevDays - firstDay + i + 1;
-    calendarDays.push({ day: d, isCurrentMonth: false, dateStr: toISO(new Date(year, month - 1, d)) });
-  }
-  for (let i = 1; i <= daysInMonth; i++) calendarDays.push({ day: i, isCurrentMonth: true, dateStr: toISO(new Date(year, month, i)) });
-  const pad = 42 - calendarDays.length;
-  for (let i = 1; i <= pad; i++) calendarDays.push({ day: i, isCurrentMonth: false, dateStr: toISO(new Date(year, month + 1, i)) });
-
-  const gridRows = viewMode === "1W" ? 1 : viewMode === "2W" ? 2 : viewMode === "3W" ? 3 : 6;
-  const visibleDays = calendarDays.slice(0, gridRows * 7);
+  const visibleDays = getScheduleCalendarDays(currentDate, viewMode);
+  const gridRows = visibleDays.length / 7;
   const weekdayLabels = lang === "ja" ? ["日", "月", "火", "水", "木", "金", "土"] : ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
   const monthLabel = lang === "ja"
     ? `${year}年${String(month + 1).padStart(2, "0")}月`
     : currentDate.toLocaleDateString("en-US", { month: "long", year: "numeric" });
-
+  const calendarRange = getScheduleCalendarRange(currentDate, viewMode);
+  const calendarTitle = viewMode === "6W"
+    ? monthLabel
+    : [calendarRange.fromDate, calendarRange.toDate]
+      .map(value => dateFromISO(value).toLocaleDateString(lang === "ja" ? "ja-JP" : "en-US", {
+        year: "numeric", month: "short", day: "numeric",
+      }))
+      .join(" – ");
   const form = panelForm;
   const remainingMins = form ? (form.requiredManhours - form.workedManhours) : 0;
   const marginDays = form?.deliveryDate
@@ -4103,10 +4091,10 @@ setCalendarLoading(true);
               </div>
             </div>
             <div className="flex items-center gap-4">
-              <button type="button" onClick={() => changeMonth(-1)} aria-label={lang === "ja" ? "前月" : "Previous month"}
+              <button type="button" onClick={() => changeCalendarRange(-1)} aria-label={lang === "ja" ? (viewMode === "6W" ? "前月" : "前の期間") : (viewMode === "6W" ? "Previous month" : "Previous period")}
                 className="p-1 rounded-sm hover:bg-slate-200 cursor-pointer transition-colors"><Icon name="chevron-left" size={20} /></button>
-              <h2 className="w-32 whitespace-nowrap text-center text-base font-700 text-slate-800 sm:w-44 sm:text-xl">{monthLabel}</h2>
-              <button type="button" onClick={() => changeMonth(1)} aria-label={lang === "ja" ? "翌月" : "Next month"}
+              <h2 title={calendarTitle} className="min-w-32 max-w-[58vw] truncate whitespace-nowrap text-center text-base font-700 text-slate-800 sm:min-w-44 sm:max-w-none sm:text-xl">{calendarTitle}</h2>
+              <button type="button" onClick={() => changeCalendarRange(1)} aria-label={lang === "ja" ? (viewMode === "6W" ? "翌月" : "次の期間") : (viewMode === "6W" ? "Next month" : "Next period")}
                 className="p-1 rounded-sm hover:bg-slate-200 cursor-pointer transition-colors"><Icon name="chevron-right" size={20} /></button>
             </div>
             <div className="ml-auto flex w-full overflow-hidden rounded-sm bg-[#1a3458] text-white sm:ml-0 sm:w-auto">

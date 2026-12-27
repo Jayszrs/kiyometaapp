@@ -14,11 +14,39 @@ const date = await import(
 );
 const { addDaysJST, endOfMonthJST, isValidISODate, parseISODate, parseNumberStrict, todayJST } = date;
 
+const calendarSource = readFileSync(new URL('../src/lib/calendarRange.ts', import.meta.url), 'utf8');
+const { outputText: calendarOutput } = ts.transpileModule(calendarSource, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 },
+});
+const calendar = await import(
+  `data:text/javascript;base64,${Buffer.from(calendarOutput).toString('base64')}`
+);
+const { getScheduleCalendarRange } = calendar;
+
 const iso = (y, m, d) => `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 
 test('todayJST returns a well-formed calendar day', () => {
   assert.match(todayJST(), /^\d{4}-\d{2}-\d{2}$/);
   assert.ok(isValidISODate(todayJST()));
+});
+
+test('schedule week views show the week containing the current date', () => {
+  const currentDate = new Date(2026, 11, 27);
+  assert.deepEqual(getScheduleCalendarRange(currentDate, '1W'), {
+    fromDate: '2026-12-27', toDate: '2027-01-02', days: 7,
+  });
+  assert.deepEqual(getScheduleCalendarRange(currentDate, '2W'), {
+    fromDate: '2026-12-27', toDate: '2027-01-09', days: 14,
+  });
+  assert.deepEqual(getScheduleCalendarRange(currentDate, '3W'), {
+    fromDate: '2026-12-27', toDate: '2027-01-16', days: 21,
+  });
+});
+
+test('six-week schedule view follows the anchor month', () => {
+  assert.deepEqual(getScheduleCalendarRange(new Date(2026, 11, 27), '6W'), {
+    fromDate: '2026-11-29', toDate: '2027-01-09', days: 42,
+  });
 });
 
 test('a rejected date is reported as a real problem instead of a near-miss', () => {
