@@ -13,6 +13,7 @@ export default function SuggestionPopover({ anchor, children }: { anchor: HTMLIn
     const viewport = window.visualViewport;
     const gap = 4;
     const inset = 8;
+    let frame = 0;
     const position = () => {
       const anchorRect = anchor.getBoundingClientRect();
       const top = (viewport?.offsetTop ?? 0) + inset;
@@ -33,20 +34,28 @@ export default function SuggestionPopover({ anchor, children }: { anchor: HTMLIn
       list.style.maxHeight = `${height}px`;
       list.style.visibility = height > 0 ? "visible" : "hidden";
     };
+    const schedulePosition = () => {
+      if (frame) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = 0;
+        position();
+      });
+    };
 
     position();
-    window.addEventListener("resize", position);
-    window.addEventListener("scroll", position, true);
-    viewport?.addEventListener("resize", position);
-    viewport?.addEventListener("scroll", position);
-    const observer = new ResizeObserver(position);
+    window.addEventListener("resize", schedulePosition);
+    window.addEventListener("scroll", schedulePosition, true);
+    viewport?.addEventListener("resize", schedulePosition);
+    viewport?.addEventListener("scroll", schedulePosition);
+    const observer = new ResizeObserver(schedulePosition);
     observer.observe(anchor);
     observer.observe(items);
     return () => {
-      window.removeEventListener("resize", position);
-      window.removeEventListener("scroll", position, true);
-      viewport?.removeEventListener("resize", position);
-      viewport?.removeEventListener("scroll", position);
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener("resize", schedulePosition);
+      window.removeEventListener("scroll", schedulePosition, true);
+      viewport?.removeEventListener("resize", schedulePosition);
+      viewport?.removeEventListener("scroll", schedulePosition);
       observer.disconnect();
     };
   }, [anchor]);
