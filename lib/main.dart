@@ -15,12 +15,11 @@ import 'navigation_policy.dart';
 
 // The tablet runner maps this emulator-local port to the Vite server on the
 // development PC with `adb reverse`, so this URL does not depend on Wi-Fi IPs.
-// Build a production APK with:
-//   flutter build apk --release --dart-define=APP_URL=https://...your-host.../
+// Release builds use the production domain unless APP_URL is set explicitly.
 const String kServerUrl = String.fromEnvironment(
   'APP_URL',
   defaultValue: kReleaseMode
-      ? 'https://kiyometa.smartbsd.my.id'
+      ? 'https://app.kiyometa.co.jp'
       : 'http://127.0.0.1:5173',
 );
 
