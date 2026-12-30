@@ -1,0 +1,69 @@
+name: Build Kiyometa for GoDaddy
+on:
+  push:
+    branches: [main, production]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: kiyometa-build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    if: github.ref_name == 'main' || github.ref_name == 'production'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: webapp
+    env:
+      VITE_SUPABASE_URL: https://qdwhfmkeomltmfovgwed.supabase.co
+      VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_hhANlsyPpb5--p5ArFS-hA_IRy30EfV
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: webapp/package-lock.json
+      - run: npm ci --ignore-scripts
+      - run: npm audit --audit-level=high
+      - run: npm test
+      - run: npm run check
+      - name: Package validated static app only
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import zipfile, hashlib
+          dist = Path('dist')
+          shell = (dist / 'index.html').read_text()
+          assert 'Kiyometa Order Management' in shell
+          assert 'kiyometa-low-latency' in shell and 'noindex' in shell
+          assets = list((dist / 'assets').rglob('*.js'))
+          assert assets
+          assert any('qdwhfmkeomltmfovgwed.supabase.co' in p.read_text() for p in assets)
+          assert any('/ocr/jobs' in p.read_text() for p in assets)
+          expected = ('index.html', 'offline-sw.js', 'favicon.png', 'app-logo.png')
+          with zipfile.ZipFile('kiyometa-web.zip', 'w', zipfile.ZIP_DEFLATED) as z:
+              for f in expected:
+                  assert (dist / f).is_file(), f
+                  z.write(dist / f, f)
+              for p in sorted((dist / 'assets').rglob('*')):
+                  if p.is_file():
+                      assert not p.name.startswith('.') and p.suffix != '.map'
+                      z.write(p, p.relative_to(dist))
+          Path('kiyometa-web.sha256').write_text(hashlib.sha256(Path('kiyometa-web.zip').read_bytes()).hexdigest()+'\n')
+          PY
+      - name: Publish build for the hosting pull deployer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="hosting-${GITHUB_REF_NAME}-${GITHUB_SHA}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" kiyometa-web.zip kiyometa-web.sha256 --clobber
+          else
+            gh release create "$tag" --target "$GITHUB_SHA" --prerelease --title "GoDaddy ${GITHUB_REF_NAME} ${GITHUB_SHA:0:12}" --notes "Validated static webapp build; no database or server credentials." kiyometa-web.zip kiyometa-web.sha256
+          fi
