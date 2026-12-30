@@ -15,6 +15,7 @@ export interface PendingOrder {
   code?: string;
   queuedAt?: number;
   attempted?: boolean;
+  reviewedFrom?: OrderRecord;
 }
 export type OrderAction = "register" | "re-register" | "edit" | "progress";
 export type SyncReason = "offline" | "connection" | "service" | "session" | "conflict" | "duplicate" | "rejected" | "schema";
@@ -85,8 +86,10 @@ async function deliver(owner: string, item: PendingOrder): Promise<OrderRecord> 
     try {
       for (const slot of ["entry-form", "search-form", "schedule-form", `checklist-form-${item.order.id}`]) {
         const draft = readRecovery<OrderRecord | null>(owner, slot);
-        if (draft?.id === item.order.id && draft.version === item.order.version) {
-          writeRecovery(owner, slot, JSON.stringify(draft) === JSON.stringify(item.order) ? saved : { ...draft, version: saved.version });
+        if (draft?.id === item.order.id && (draft.version === item.order.version || (item.reviewedFrom && draft.version === item.reviewedFrom.version))) {
+          const current = JSON.stringify(draft);
+          const isSubmitted = current === JSON.stringify(item.order) || current === JSON.stringify(item.reviewedFrom);
+          writeRecovery(owner, slot, isSubmitted ? saved : { ...draft, version: saved.version });
           if (slot === "entry-form") {
             writeRecovery(owner, "entry-new", false);
             writeRecovery(owner, "entry-selection", saved.id);
@@ -94,7 +97,7 @@ async function deliver(owner: string, item: PendingOrder): Promise<OrderRecord> 
         }
       }
       discardSubmission(owner, item.requestId);
-      window.dispatchEvent(new CustomEvent("kiyometa-order-saved", { detail: { owner, submitted: item.order, saved } }));
+      window.dispatchEvent(new CustomEvent("kiyometa-order-saved", { detail: { owner, submitted: item.order, reviewedFrom: item.reviewedFrom, saved } }));
       return saved;
     } catch {
       throw new QueuedOrderError("service");
@@ -145,7 +148,7 @@ export async function retryReviewedSubmission(owner: string, requestId: string, 
   const original = items.find(item => item.requestId === requestId && item.state === "blocked");
   if (!original || original.order.id !== reviewed.id) throw new Error("This submission changed. Review Pending submissions again.");
   const replacement: PendingOrder = { requestId: genUUID(), order: structuredClone(reviewed), action: original.action,
-    queuedAt: original.queuedAt, state: "pending", attempted: false };
+    queuedAt: original.queuedAt, state: "pending", attempted: false, reviewedFrom: original.reviewedFrom ?? original.order };
   // Replace in one storage write: a storage failure must retain the old action.
   store(owner, items.map(item => item.requestId === requestId ? replacement : item));
   return deliver(owner, replacement);

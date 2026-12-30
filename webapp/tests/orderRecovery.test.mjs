@@ -85,10 +85,12 @@ test('a re-register preserves its identity and retry reason, separating duplicat
   assert.equal(item.state, 'blocked');
   assert.equal(item.reason, 'duplicate');
   assert.equal(item.order.orderNumber, 'REPEAT-7');
+  writeRecovery(owner, 'entry-form', repeat);
   behavior = undefined;
   const saved = await outbox.retryReviewedSubmission(owner, item.requestId, { ...repeat, orderNumber: 'REPEAT-8' });
   assert.equal(saved.orderNumber, 'REPEAT-8');
   assert.equal(saved.version, 1);
+  assert.equal(readRecovery(owner, 'entry-form').orderNumber, 'REPEAT-8');
 });
 test('permission errors and real conflicts stop automatic retry and preserve fields for review', async () => {
   behavior = async () => { throw { code: '42501', message: 'permission denied' }; };

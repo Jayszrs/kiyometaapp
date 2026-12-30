@@ -22,7 +22,7 @@ export function useDurableState<T>(slot: string, initial: T | (() => T), replace
   }, [profile.id, slot]);
   useEffect(() => {
     const acknowledge = (event: Event) => {
-      const { owner, submitted, saved } = (event as CustomEvent).detail;
+      const { owner, submitted, reviewedFrom, saved } = (event as CustomEvent).detail;
       if (owner !== profile.id) return;
       if ((slot === "entry-new" || slot === "entry-selection") &&
           readRecovery<{id: string}>(owner, "entry-form")?.id === saved.id) {
@@ -33,8 +33,9 @@ export function useDurableState<T>(slot: string, initial: T | (() => T), replace
       if (!draft || draft.id !== submitted.id) return;
       // Preserve edits made after pressing Submit; only advance their base
       // version when acknowledging this account's own queued write.
-      if (draft.version !== submitted.version) return;
-      setDurable(JSON.stringify(draft) === JSON.stringify(submitted) ? saved : { ...draft, version: saved.version });
+      if (draft.version !== submitted.version && (!reviewedFrom || draft.version !== reviewedFrom.version)) return;
+      const draftSnapshot = JSON.stringify(draft);
+      setDurable(draftSnapshot === JSON.stringify(submitted) || draftSnapshot === JSON.stringify(reviewedFrom) ? saved : { ...draft, version: saved.version });
     };
     window.addEventListener("kiyometa-order-saved", acknowledge);
     return () => window.removeEventListener("kiyometa-order-saved", acknowledge);
