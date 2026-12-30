@@ -2,10 +2,46 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <meta name="robots" content="noindex, nofollow, noarchive" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/png" href="/favicon.png" />
     <link rel="apple-touch-icon" href="/app-logo.png" />
     <title>Kiyometa Order Management</title>
+  <style id="kiyometa-low-latency">
+/* Kiyometa low-latency interface: limit repaint-heavy transitions on all devices. */
+.page-enter,.language-change,.popup-backdrop,.popup-panel,.motion-notice,details[open]>:not(summary) {
+  animation:none !important;
+}
+.nav-drawer-panel {
+  transition:transform 90ms ease-out !important;
+  will-change:auto !important;
+  contain:layout paint;
+}
+.drawer-backdrop {
+  transition:opacity 70ms linear,visibility 0s linear 90ms !important;
+}
+.drawer-backdrop.is-open {transition-delay:0s !important;}
+.nav-item,.nav-item:hover {transform:none !important;transition:background-color 60ms linear !important;}
+button:not(:disabled) {
+  transition:background-color 60ms linear,color 60ms linear,border-color 60ms linear !important;
+  touch-action:manipulation;
+}
+button:not(:disabled):active,button:not(:disabled):hover {
+  transform:none !important;
+  filter:none !important;
+}
+.skeleton-block:after {animation:none !important;display:none !important;}
+.network-banner-slot {transition:none !important;}
+@media (pointer:coarse), (hover:none), (prefers-reduced-motion:reduce) {
+  .nav-drawer-panel,.drawer-backdrop,.nav-item,button:not(:disabled) {transition:none !important;}
+  .drawer-backdrop.is-closing {visibility:hidden !important;opacity:0 !important;pointer-events:none !important;}
+  .nav-drawer-panel {box-shadow:none !important;}
+  .popup-panel {will-change:auto !important;}
+  input,textarea,select {touch-action:manipulation;}
+}
+
+</style>
   </head>
   <body>
     <div id="root"></div>
