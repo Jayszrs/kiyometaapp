@@ -1,6 +1,7 @@
 import type { OrderRecord } from "../App";
 import { supabase } from "./supabaseClient";
 import { submitOrderOnce, StaleOrderError } from "./db";
+import { acknowledgeGuidedOrder } from "./guidedImport";
 import { resultCode } from "./resultCodes";
 import { genUUID } from "./uuid";
 import { readRecovery, writeRecovery } from "./recoveryStorage";
@@ -96,6 +97,7 @@ async function deliver(owner: string, item: PendingOrder): Promise<OrderRecord> 
           }
         }
       }
+      acknowledgeGuidedOrder(owner, item.order, saved, item.reviewedFrom);
       discardSubmission(owner, item.requestId);
       window.dispatchEvent(new CustomEvent("kiyometa-order-saved", { detail: { owner, submitted: item.order, reviewedFrom: item.reviewedFrom, saved } }));
       return saved;

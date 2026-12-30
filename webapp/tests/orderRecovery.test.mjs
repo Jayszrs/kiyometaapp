@@ -17,6 +17,7 @@ const url = moduleUrl('orderOutbox.ts', {
   'import { supabase } from "./supabaseClient";': 'const supabase = globalThis.recoverySupabase;',
   'import { submitOrderOnce, StaleOrderError } from "./db";': 'const {submitOrderOnce, StaleOrderError} = globalThis.recoveryDb;',
   '"./resultCodes"': JSON.stringify(moduleUrl('resultCodes.ts')),
+  '"./guidedImport"': JSON.stringify(moduleUrl("guidedImport.ts", { '"./recoveryStorage"': JSON.stringify(storageUrl) })),
   '"./uuid"': JSON.stringify(moduleUrl('uuid.ts')),
   '"./recoveryStorage"': JSON.stringify(storageUrl),
 });
@@ -152,4 +153,36 @@ test('failed storage during conflict review retains the original pending action'
   try { await assert.rejects(outbox.retryReviewedSubmission(owner, originalItem.requestId, {...order,version:2}), /storage is full/); }
   finally { localStorage.setItem = original; }
   assert.deepEqual(outbox.pendingOrders(owner)[0], originalItem);
+});
+
+test('a guided import survives unrelated receipts and closes only when its queued order is confirmed', async () => {
+  const route = { stage: 'filling', orderId: order.id, data: {} };
+  const slot = 'guided-' + order.id + '-entry-form';
+  writeRecovery(owner, 'scan-routing', route);
+  writeRecovery(owner, slot, order);
+  await outbox.saveOrderDurably({ ...order, id: 'another' }, owner);
+  assert.deepEqual(readRecovery(owner, 'scan-routing'), route);
+  navigator.onLine = false;
+  await assert.rejects(outbox.saveOrderDurably(order, owner), outbox.QueuedOrderError);
+  assert.deepEqual(readRecovery(owner, slot), order);
+  navigator.onLine = true;
+  await outbox.syncOrders(owner);
+  assert.equal(readRecovery(owner, 'scan-routing').stage, 'idle');
+  assert.equal(readRecovery(owner, slot), undefined);
+});
+
+test('a later guided edit survives an earlier offline receipt and can be saved on the confirmed version', async () => {
+  const slot = 'guided-' + order.id + '-entry-form';
+  writeRecovery(owner, 'scan-routing', { stage: 'filling', orderId: order.id, data: {} });
+  navigator.onLine = false;
+  await assert.rejects(outbox.saveOrderDurably(order, owner), outbox.QueuedOrderError);
+  writeRecovery(owner, slot, { ...order, quantity: 8 });
+  navigator.onLine = true;
+  await outbox.syncOrders(owner);
+  assert.equal(readRecovery(owner, 'scan-routing').stage, 'filling');
+  const edit = readRecovery(owner, slot);
+  assert.equal(edit.quantity, 8);
+  assert.equal(edit.version, 2);
+  await outbox.saveOrderDurably(edit, owner);
+  assert.equal(readRecovery(owner, 'scan-routing').stage, 'idle');
 });

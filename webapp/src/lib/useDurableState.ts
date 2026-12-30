@@ -29,6 +29,7 @@ export function useDurableState<T>(slot: string, initial: T | (() => T), replace
         setDurable((slot === "entry-new" ? false : saved.id) as T);
         return;
       }
+      if (slot.startsWith("guided-") && readRecovery(owner, slot) === undefined) return;
       const draft = current.current as T & { id?: string; version?: number };
       if (!draft || draft.id !== submitted.id) return;
       // Preserve edits made after pressing Submit; only advance their base

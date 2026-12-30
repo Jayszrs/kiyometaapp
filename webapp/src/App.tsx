@@ -5,6 +5,7 @@ import { fetchMasterPage, fetchClientsPage, fetchProductsPage, fetchOrdersPage, 
 import RecoveryStatus, { orderSubmissionReason } from "./components/RecoveryStatus";
 import { useDurableState } from "./lib/useDurableState";
 import { readRecovery, writeRecovery } from "./lib/recoveryStorage";
+import { clearGuidedImport, emptyScanRouting, guidedDraftScope, guidedPages, isGuidedOrderSaved, type ScanRouting } from "./lib/guidedImport";
 import { saveOrderDurably, QueuedOrderError, BlockedOrderError, EarlierOrderSubmissionError } from "./lib/orderOutbox";
 import { genUUID } from "./lib/uuid";
 import { addDaysJST, dateFromISO, endOfMonthJST, todayJST } from "./lib/date";
@@ -90,13 +91,6 @@ function waitAtMost(promise: Promise<unknown>, milliseconds: number): Promise<vo
       resolve();
     });
   });
-}
-
-type ScanStage = "idle" | "need-client" | "need-product" | "filling";
-
-interface ScanRouting {
-  stage: ScanStage;
-  data: ScanFillData | null;
 }
 
 export interface OrderRecord {
@@ -260,9 +254,10 @@ const ALPHANUM = /^[a-zA-Z0-9\-_ ]*$/;
 const PHONE_RE = /^[0-9\-]*$/;
 const POSTAL_RE = /^\d{3}-\d{4}$/;
 
-function validateOrder(form: OrderRecord, clients: Client[], products: Product[], lang: Lang, repeatSource?: Pick<OrderRecord, "client" | "productName"> | null): FormErrors {
+function validateOrder(form: OrderRecord, clients: Client[], products: Product[], lang: Lang, repeatSource?: Pick<OrderRecord, "client" | "productName"> | null, guidedSource?: ScanFillData): FormErrors {
   const e: FormErrors = {};
-  const sameProduct = repeatSource?.client === form.client && repeatSource?.productName === form.productName;
+  const knownProduct = repeatSource ?? guidedSource;
+  const sameProduct = knownProduct?.client === form.client && knownProduct?.productName === form.productName;
 
   if (!form.orderDate) e.orderDate = lang === "ja" ? "受注日が必要です。" : "Order date is required.";
 
@@ -279,7 +274,7 @@ function validateOrder(form: OrderRecord, clients: Client[], products: Product[]
   }
 
   if (form.orderNumber.length > 50) e.orderNumber = lang === "ja" ? "最大50文字です。" : "Maximum 50 characters.";
-  if (sameProduct && !form.orderNumber) e.orderNumber = lang === "ja" ? "注文番号を入力してください。" : "Enter the order number for the repeat order.";
+  if (repeatSource && !form.orderNumber) e.orderNumber = lang === "ja" ? "注文番号を入力してください。" : "Enter the order number for the repeat order.";
 
   if (!form.productName) {
     e.productName = lang === "ja" ? "製品名が必要です。" : "Product name is required.";
@@ -577,14 +572,16 @@ function NetworkStatusBanner({ lang }: { lang: Lang }) {
 // Shared so every page's header can send the operator to the screen they came
 // from instead of a fixed target. Pages keep their own fallback label/target.
 const BackNavContext = createContext<(() => void) | null>(null);
-type NavigationGuard = { dirty: boolean; save: () => Promise<boolean>; discard: () => void };
+type NavigationGuard = { dirty: boolean; save: () => Promise<boolean>; discard: () => void; guided?: boolean };
+type GuidedBrowse = { page: "client-master"; record: Client | null } | { page: "product-master"; record: Product | null } | { page: "order-entry"; record: OrderRecord | null };
+type GuidedPageProps<T> = { scanRouting: ScanRouting; initialSelection?: { record: T | null }; browseGuided: (record: T | null) => void };
 const NavigationGuardContext = createContext<((guard: NavigationGuard | null) => void) | null>(null);
 export function useNavigationGuard(guard: NavigationGuard): void {
   const register = useContext(NavigationGuardContext);
   useEffect(() => {
     register?.(guard);
     return () => register?.(null);
-  }, [register, guard.dirty, guard.save, guard.discard]);
+  }, [register, guard.dirty, guard.save, guard.discard, guard.guided]);
 }
 
 function AppShell({ children, onNavigate, showBack = false, backTarget = "home" as Page, backLabel = "Home", title, lang, setLang, noPrint = false, activePage }: {
@@ -765,12 +762,14 @@ function ScanModal({ clients, products, onClose, onApply, lang }: {
   clients: Client[];
   products: Product[];
   onClose: () => void;
-  onApply: (data: ScanFillData, clientExists: boolean, productExists: boolean) => void;
+  onApply: (data: ScanFillData) => Promise<void>;
   lang: Lang;
 }) {
   const { profile } = useAuth();
   const [ocrLines, setOcrLines] = useDurableState<OcrLine[] | null>("scan-lines", null);
   const [busy, setBusy] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const applyingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [editedData, setEditedData] = useDurableState<ScanFillData | null>("scan-fields", null);
   const [resolvedAlerts, setResolvedAlerts] = useState<Set<string>>(() => new Set());
@@ -931,14 +930,14 @@ function ScanModal({ clients, products, onClose, onApply, lang }: {
 
 return (
     <div className="popup-backdrop fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-black/50" onClick={onClose} />
+      <div className="absolute inset-0 bg-black/50" onClick={applying ? undefined : onClose} />
       <div className="popup-panel relative w-full max-w-4xl bg-white rounded-sm shadow-2xl flex flex-col max-h-[88vh] border border-slate-200">
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200">
           <div className="flex items-center gap-3">
             <Icon name="scan" size={20} className="text-[#1a3458]" />
             <h2 className="text-lg font-700 text-slate-800">{t("scanModalTitle", lang)}</h2>
           </div>
-          <button onClick={onClose} className="p-1.5 rounded hover:bg-slate-100 cursor-pointer transition-colors">
+          <button onClick={onClose} disabled={applying} className="p-1.5 rounded hover:bg-slate-100 cursor-pointer transition-colors">
             <Icon name="close" size={18} className="text-slate-500" />
           </button>
         </div>
@@ -955,10 +954,10 @@ return (
               <input hidden type="file" ref={uploadRef} accept="image/*,.heic,.heif,.pdf,.mp4" onChange={handleFile} />
               <input hidden type="file" ref={cameraRef} accept="image/*" capture="environment" onChange={handleFile} />
               <div className="grid grid-cols-1 gap-2">
-                <Btn variant="outline" onClick={() => uploadRef.current?.click()} disabled={busy || editingPhoto}>
+                <Btn variant="outline" onClick={() => uploadRef.current?.click()} disabled={busy || applying || editingPhoto}>
                   <Icon name="upload" size={15} /> {t("scanUploadDoc", lang)}
                 </Btn>
-                <Btn variant="outline" onClick={() => cameraRef.current?.click()} disabled={busy || editingPhoto}>
+                <Btn variant="outline" onClick={() => cameraRef.current?.click()} disabled={busy || applying || editingPhoto}>
                   <Icon name="camera" size={15} /> {t("scanTakePhoto", lang)}
                 </Btn>
               </div>
@@ -1111,10 +1110,16 @@ return (
         </div>
 
         <div className="flex items-center gap-3 px-5 py-4 border-t border-slate-200">
-          <Btn variant="outline" onClick={onClose}>{t("scanCancel", lang)}</Btn>
+          <Btn variant="outline" onClick={onClose} disabled={applying}>{t("scanCancel", lang)}</Btn>
           <div className="flex-1" />
           {custom && !editingPhoto && !busy && (
-            <Btn variant="primary" size="lg" onClick={() => { if (editedData) { onApply(editedData, clientExists, productExists); clearOcrRecovery(profile.id); } }}>
+            <Btn variant="primary" size="lg" disabled={!editedData || applying} onClick={async () => {
+              if (!editedData || applyingRef.current) return;
+              applyingRef.current = true;
+              setApplying(true);
+              try { await onApply(editedData); }
+              finally { applyingRef.current = false; setApplying(false); }
+            }}>
               <Icon name="check" size={16} />
               {clientExists && productExists ? t("scanApply", lang) : t("scanGuidedImport", lang)}
             </Btn>
@@ -1574,38 +1579,35 @@ function TimeStack({ titleJa, titleEn, values, lang }: {
   );
 }
 
-function OrderEntryPage({ orders, setOrders, clients, products, scanRouting, setScanRouting, onNavigate, onOpenScan, lang, setLang }: {
+function OrderEntryPage({ orders, setOrders, clients, products, scanRouting, initialSelection, browseGuided, onNavigate, onOpenScan, lang, setLang }: {
   orders: OrderRecord[]; setOrders: React.Dispatch<React.SetStateAction<OrderRecord[]>>;
   clients: Client[]; products: Product[];
-  scanRouting: ScanRouting; setScanRouting: (s: ScanRouting) => void;
   onNavigate: (p: Page, mode?: DeliverySlipMode, orderId?: string) => void;
   onOpenScan: () => void;
   lang: Lang; setLang: (l: Lang) => void;
-}) {
+} & GuidedPageProps<OrderRecord>) {
   const canDelete = useCanDelete();
   const { profile } = useAuth();
   const dialog = useDialog();
   const newId = () => genUUID();
+  const guided = scanRouting.stage === "filling" ? scanRouting : null;
+  const scope = guided ? guidedDraftScope(guided, "entry") : "entry";
 
   const blankForm = (): OrderRecord => ({
-    id: newId(), orderDate: today, deliveryDate: today,
+    id: guided?.orderId ?? newId(), orderDate: today, deliveryDate: today,
     client: "", orderNumber: "", productName: "", quantity: 1, orderAmount: 0,
     progress: "Order request", requiredManhours: 0, workedManhours: 0,
     productionEndDate: "", orderContact: "", contactContents: "", finishTask: false, hasContact: false,
     completedTasks: [],
   });
 
-  const isFilling = scanRouting.stage === "filling" && scanRouting.data !== null;
-
-  // The order entry page always opens on a blank new order; it is only filled
-  // when a scanned quotation is applied (or after a guided master import).
-  const [selectedId, setSelectedId] = useDurableState("entry-selection", "");
-  const [form, setForm] = useDurableState<OrderRecord>("entry-form", () => (isFilling && scanRouting.data
-    ? { ...blankForm(), orderDate: scanRouting.data.orderDate, deliveryDate: scanRouting.data.deliveryDate, client: scanRouting.data.client, orderNumber: scanRouting.data.orderNumber, productName: scanRouting.data.productName, quantity: scanRouting.data.quantity, orderAmount: scanRouting.data.orderAmount }
-    : blankForm()), isFilling);
+  const [selectedId, setSelectedId] = useDurableState(`${scope}-selection`, initialSelection?.record?.id ?? "", Boolean(initialSelection));
+  const [form, setForm] = useDurableState<OrderRecord>(`${scope}-form`, () => (guided
+    ? { ...blankForm(), orderDate: guided.data.orderDate, deliveryDate: guided.data.deliveryDate, client: guided.data.client, orderNumber: guided.data.orderNumber, productName: guided.data.productName, quantity: guided.data.quantity, orderAmount: guided.data.orderAmount }
+    : initialSelection?.record ?? blankForm()), Boolean(initialSelection));
   const formBaselineRef = useRef(JSON.stringify(form));
-  const [isNew, setIsNew] = useDurableState("entry-new", true);
-  const [repeatSource, setRepeatSource] = useDurableState<Pick<OrderRecord, "client" | "productName"> | null>("entry-repeat-source", null);
+  const [isNew, setIsNew] = useDurableState(`${scope}-new`, !initialSelection?.record, Boolean(initialSelection));
+  const [repeatSource, setRepeatSource] = useDurableState<Pick<OrderRecord, "client" | "productName"> | null>(`${scope}-repeat-source`, null, Boolean(initialSelection));
   const repeating = isNew && !!repeatSource;
   const [listRefresh, setListRefresh] = useState(0);
   const [usingCachedOrders, setUsingCachedOrders] = useState(!navigator.onLine);
@@ -1631,16 +1633,8 @@ function OrderEntryPage({ orders, setOrders, clients, products, scanRouting, set
   const listPanel = useResizablePanel({ initial: 224, min: 160, max: 460, storageKey: "kiyometa.order-entry.list" });
 
   useEffect(() => {
-    // Fills the blank form when a scan is applied while this page is already
-    // mounted (the mount-time prefill above covers fresh navigations).
-    if (scanRouting.stage === "filling" && scanRouting.data) {
-      const d = scanRouting.data;
-      setForm({ ...blankForm(), orderDate: d.orderDate, deliveryDate: d.deliveryDate, client: d.client, orderNumber: d.orderNumber, productName: d.productName, quantity: d.quantity, orderAmount: d.orderAmount });
-      setRepeatSource(null);
-      setIsNew(true); setSelectedId(""); setErrors({});
-      setScanRouting({ stage: "idle", data: null });
-    }
-  }, [scanRouting]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (initialSelection) { setForm(form); setSelectedId(selectedId); setIsNew(isNew); setRepeatSource(null); }
+  }, []); // Persist the explicit selection when a guided form is paused.
 
   const ARRANGEMENT_JA: Record<string, string> = {
     "Material procurement": "材料手配",
@@ -1757,23 +1751,29 @@ function OrderEntryPage({ orders, setOrders, clients, products, scanRouting, set
     },
   });
 
-  const handleNew = () => { const blank = blankForm(); formBaselineRef.current = JSON.stringify(blank); setForm(blank); setIsNew(true); setRepeatSource(null); setSelectedId(""); setErrors({}); };
+  const handleNew = () => {
+    if (guided) { browseGuided(null); return; }
+    const blank = blankForm(); formBaselineRef.current = JSON.stringify(blank); setForm(blank); setIsNew(true); setRepeatSource(null); setSelectedId(""); setErrors({});
+  };
 
   const handleSave = async () => {
     const cleaned = cleanOrder(form);
     setForm(cleaned);
-    const errs = validateOrder(cleaned, [...clients, ...clientSuggestions], [...products, ...productSuggestions], lang, repeating ? repeatSource : null);
+    const errs = validateOrder(cleaned, [...clients, ...clientSuggestions], [...products, ...productSuggestions], lang, repeating ? repeatSource : null, guided?.data);
     if (Object.keys(errs).length > 0) { setErrors(errs); return false; }
-    const record = isNew ? { ...cleaned, id: /^[0-9a-f-]{36}$/i.test(cleaned.id) ? cleaned.id : newId(), version: undefined } : cleaned;
+    const creating = isNew && !(guided && cleaned.version != null);
+    const record = creating ? { ...cleaned, id: /^[0-9a-f-]{36}$/i.test(cleaned.id) ? cleaned.id : newId(), version: undefined } : cleaned;
     setForm(record);
     try {
-      const saved = await saveOrderDurably(record, profile.id, repeating ? "re-register" : isNew ? "register" : "edit");
+      const saved = await saveOrderDurably(record, profile.id, repeating ? "re-register" : creating ? "register" : "edit");
       formBaselineRef.current = JSON.stringify(saved);
       setOrders(prev => prev.some(o => o.id === saved.id)
         ? prev.map(o => o.id === saved.id ? saved : o)
         : [saved, ...prev]);
-      setForm(current => current.id === record.id ? { ...current, version: saved.version } : current);
-      if (readRecovery<OrderRecord>(profile.id, "entry-form")?.id === saved.id) {
+      if (!guided || readRecovery<ScanRouting>(profile.id, "scan-routing")?.stage === "filling") {
+        setForm(current => current.id === record.id ? { ...current, version: saved.version } : current);
+      }
+      if (!guided && readRecovery<OrderRecord>(profile.id, "entry-form")?.id === saved.id) {
         setSelectedId(saved.id);
         setIsNew(false);
         setRepeatSource(null);
@@ -1793,7 +1793,8 @@ function OrderEntryPage({ orders, setOrders, clients, products, scanRouting, set
 
   const orderDraftDirty = JSON.stringify(form) !== formBaselineRef.current;
   useNavigationGuard({
-    dirty: orderDraftDirty,
+    dirty: Boolean(guided) || orderDraftDirty,
+    guided: Boolean(guided),
     save: handleSave,
     discard: handleNew,
   });
@@ -1937,7 +1938,10 @@ function OrderEntryPage({ orders, setOrders, clients, products, scanRouting, set
 
           <div className="flex-1 overflow-y-auto min-h-0">
             {filtered.map(o => (
-              <button key={o.id} onClick={() => { formBaselineRef.current = JSON.stringify(o); setForm(o); setSelectedId(o.id); setIsNew(false); setRepeatSource(null); setErrors({}); }}
+              <button key={o.id} onClick={() => {
+                if (guided) { browseGuided(o); return; }
+                formBaselineRef.current = JSON.stringify(o); setForm(o); setSelectedId(o.id); setIsNew(false); setRepeatSource(null); setErrors({});
+              }}
                 className={`w-full text-left px-3 py-3 border-b border-slate-200 hover:bg-white cursor-pointer transition-colors ${selectedId === o.id ? "bg-blue-50 border-l-4 border-l-[#1a3458]" : "border-l-4 border-l-transparent"}`}>
                 <div className="flex items-center justify-between mb-0.5">
                   <span className="text-xs text-slate-500 font-mono font-600">{lang === "ja" ? `(納)${o.deliveryDate}` : `(Dlv)${o.deliveryDate}`}</span>
@@ -2246,7 +2250,7 @@ function OrderEntryPage({ orders, setOrders, clients, products, scanRouting, set
         <Btn variant="action" size="lg" onClick={handleSave}>
           <Icon name="save" size={16} /><span>{L("saveButton")}</span>
         </Btn>
-        <Btn variant="danger" size="lg" disabled={!canDelete} title={canDelete ? undefined : deleteHint(lang)} onClick={handleDelete}>
+        <Btn variant="danger" size="lg" disabled={Boolean(guided) || !canDelete} title={canDelete ? undefined : deleteHint(lang)} onClick={handleDelete}>
           <Icon name="trash" size={16} /><span>{L("deleteButton")}</span>
         </Btn>
       </footer>
@@ -3022,29 +3026,36 @@ function InvoicePage({ orders, clients, orderIds, lang, setLang, onNavigate }: {
 
 // ---- Page 4: Client master ----
 
-function ClientMasterPage({ clients, setClients, products, scanRouting, setScanRouting, lang, setLang, onNavigate }: {
+function ClientMasterPage({ clients, setClients, products, scanRouting, advanceScan, initialSelection, browseGuided, lang, setLang, onNavigate }: {
   clients: Client[]; setClients: React.Dispatch<React.SetStateAction<Client[]>>;
   products: Product[];
-  scanRouting: ScanRouting; setScanRouting: (s: ScanRouting) => void;
+  advanceScan: (route: ScanRouting) => boolean;
   lang: Lang; setLang: (l: Lang) => void;
   onNavigate: (p: Page, mode?: DeliverySlipMode, orderId?: string) => void;
-}) {
+} & GuidedPageProps<Client>) {
   const canDelete = useCanDelete();
   const dialog = useDialog();
   const isScanRouted = scanRouting.stage === "need-client" && scanRouting.data !== null;
   const sd = scanRouting.data;
+  const scope = isScanRouted ? guidedDraftScope(scanRouting, "client") : "client";
+  const saveLock = useRef(false);
+  const [saving, setSaving] = useState(false);
 
   const blankForm = (): Client => ({ id: `c${Date.now()}`, name: sd && isScanRouted ? sd.client : "", phone: sd && isScanRouted ? sd.clientPhone : "", email: "", postalCode: sd && isScanRouted ? sd.clientPostalCode : "", address: sd && isScanRouted ? sd.clientAddress : "" });
 
-  const [selectedId, setSelectedId] = useDurableState("client-selection", isScanRouted ? "" : clients[0]?.id ?? "", isScanRouted);
-  const [form, setForm] = useDurableState<Client>("client-form", () => isScanRouted ? blankForm() : clients[0] ?? blankForm(), isScanRouted);
-  const [isNew, setIsNew] = useDurableState("client-new", isScanRouted, isScanRouted);
-  const [dirty, setDirty] = useDurableState("client-dirty", isScanRouted, isScanRouted);
+  const [selectedId, setSelectedId] = useDurableState(`${scope}-selection`, initialSelection ? initialSelection.record?.id ?? "" : isScanRouted ? "" : clients[0]?.id ?? "", Boolean(initialSelection));
+  const [form, setForm] = useDurableState<Client>(`${scope}-form`, () => initialSelection ? initialSelection.record ?? blankForm() : isScanRouted ? blankForm() : clients[0] ?? blankForm(), Boolean(initialSelection));
+  const [isNew, setIsNew] = useDurableState(`${scope}-new`, initialSelection ? !initialSelection.record : isScanRouted, Boolean(initialSelection));
+  const [dirty, setDirty] = useDurableState(`${scope}-dirty`, isScanRouted || Boolean(initialSelection && !initialSelection.record), Boolean(initialSelection));
   const [search, setSearch] = useState("");
   const [listPage, setListPage] = useState(0);
   const [clientPage, setClientPage] = useState({ rows: clients, total: clients.length });
   const [errors, setErrors] = useState<FormErrors>({});
   const listPanel = useResizablePanel({ initial: 240, min: 160, max: 460, storageKey: "kiyometa.clients.list" });
+
+  useEffect(() => {
+    if (initialSelection) { setForm(form); setSelectedId(selectedId); setIsNew(isNew); setDirty(dirty); }
+  }, []); // Persist the explicit selection when a guided form is paused.
 
   useEffect(() => {
     const controller = new AbortController();
@@ -3065,61 +3076,69 @@ function ClientMasterPage({ clients, setClients, products, scanRouting, setScanR
   };
 
   const handleNew = () => {
+    if (saveLock.current) return;
+    if (isScanRouted) { browseGuided(null); return; }
     setForm({ id: `c${Date.now()}`, name: "", phone: "", email: "", postalCode: "", address: "" });
     setIsNew(true); setSelectedId(""); setErrors({}); setDirty(true);
   };
 
   const handleSave = async () => {
-    const cleaned = cleanClient(form);
-    setForm(cleaned);
-    let validationClients = clients;
+    if (saveLock.current) return false;
+    saveLock.current = true;
+    setSaving(true);
     try {
-      validationClients = (await fetchClientsPage({ search: cleaned.name, pageSize: 100 })).rows;
-    } catch (error) {
-      dialog.alert(friendlyNetworkMessage(error, lang));
-      return;
-    }
-    const errs = validateClient(cleaned, validationClients, isNew, lang);
-    if (Object.keys(errs).length > 0) { setErrors(errs); return; }
-    const candidate = isNew && !/^[0-9a-f-]{36}$/i.test(cleaned.id) ? { ...cleaned, id: genUUID() } : cleaned;
-    setForm(candidate);
-    let saved: Client;
-
-    try {
-      saved = await upsertClient(candidate);
-    } catch (err) {
-      const message = friendlyNetworkMessage(err, lang);
-      dialog.alert(lang === "ja" ? `取引先の保存に失敗しました: ${message}` : `Failed to save client: ${message}`);
-      return;
-    }
-
-    setClients(prev => {
-      const exists = prev.some(c => c.id === saved.id);
-      return exists
-        ? prev.map(c => c.id === saved.id ? saved : c)
-        : [...prev, saved];
-    });
-    setClientPage(previous => ({ ...previous, rows: previous.rows.some(client => client.id === saved.id) ? previous.rows.map(client => client.id === saved.id ? saved : client) : [saved, ...previous.rows], total: previous.total + (previous.rows.some(client => client.id === saved.id) ? 0 : 1) }));
-    setForm(saved);
-    setSelectedId(saved.id);
-    setIsNew(false);
-    setErrors({});
-    setDirty(false);
-
-    // Continue scan routing
-    if (isScanRouted && sd) {
-      const productExists = !!findProductMatch(products, sd.client, sd.productName, sd.productNumber);
-      if (!productExists) {
-        setScanRouting({ stage: "need-product", data: sd });
-        onNavigate("product-master");
-      } else {
-        setScanRouting({ stage: "filling", data: sd });
-        onNavigate("order-entry");
+      const cleaned = cleanClient(form);
+      setForm(cleaned);
+      let validationClients = clients;
+      try {
+        validationClients = (await fetchClientsPage({ search: cleaned.name, pageSize: 100 })).rows;
+      } catch (error) {
+        dialog.alert(friendlyNetworkMessage(error, lang));
+        return false;
       }
+      const errs = validateClient(cleaned, validationClients, isNew, lang);
+      if (Object.keys(errs).length > 0) { setErrors(errs); return false; }
+      const candidate = isNew && !/^[0-9a-f-]{36}$/i.test(cleaned.id) ? { ...cleaned, id: genUUID() } : cleaned;
+      setForm(candidate);
+      let saved: Client;
+
+      try {
+        saved = await upsertClient(candidate);
+      } catch (err) {
+        const message = friendlyNetworkMessage(err, lang);
+        dialog.alert(lang === "ja" ? `取引先の保存に失敗しました: ${message}` : `Failed to save client: ${message}`);
+        return false;
+      }
+
+      setClients(prev => {
+        const exists = prev.some(c => c.id === saved.id);
+        return exists
+          ? prev.map(c => c.id === saved.id ? saved : c)
+          : [...prev, saved];
+      });
+      setClientPage(previous => ({ ...previous, rows: previous.rows.some(client => client.id === saved.id) ? previous.rows.map(client => client.id === saved.id ? saved : client) : [saved, ...previous.rows], total: previous.total + (previous.rows.some(client => client.id === saved.id) ? 0 : 1) }));
+      setForm(saved);
+      setSelectedId(saved.id);
+      setIsNew(false);
+      setErrors({});
+      setDirty(false);
+
+      // Continue scan routing
+      if (isScanRouted && sd) {
+        const product = findProductMatch(products, saved.name, sd.productName, sd.productNumber);
+        const data = { ...sd, client: saved.name, productName: product?.productName ?? sd.productName };
+        const advanced = advanceScan({ ...scanRouting, stage: product ? "filling" : "need-product", data });
+        if (!advanced) setDirty(true);
+        return advanced;
+      }
+      return true;
+    } finally {
+      saveLock.current = false;
+      setSaving(false);
     }
   };
 
-  useNavigationGuard({ dirty, save: async () => { await handleSave(); return true; }, discard: () => { setDirty(false); setErrors({}); } });
+  useNavigationGuard({ dirty: isScanRouted || dirty, guided: isScanRouted, save: handleSave, discard: () => { setDirty(false); setErrors({}); } });
 
   const handlePostalSearch = () => {
     const e: FormErrors = {};
@@ -3173,7 +3192,10 @@ function ClientMasterPage({ clients, setClients, products, scanRouting, setScanR
             {filteredClients.length === 0 ? (
               <div className="px-4 py-6 text-sm text-slate-400 text-center">{t("noClientsFound", lang)}</div>
             ) : filteredClients.map(c => (
-              <button key={c.id} onClick={() => { setForm(c); setSelectedId(c.id); setIsNew(false); setErrors({}); setDirty(false); }}
+              <button key={c.id} disabled={saving} onClick={() => {
+                if (isScanRouted) { browseGuided(c); return; }
+                setForm(c); setSelectedId(c.id); setIsNew(false); setErrors({}); setDirty(false);
+              }}
                 className={`w-full text-left px-4 py-3.5 border-b border-slate-100 hover:bg-slate-50 cursor-pointer transition-colors ${selectedId === c.id ? "bg-blue-50 border-l-4 border-l-[#1a3458]" : "border-l-4 border-l-transparent"}`}>
                 <div className="font-600 text-base text-slate-800 truncate">{c.name}</div>
                 <div className="text-sm text-slate-400 mt-0.5 font-mono">〒 {c.postalCode}</div>
@@ -3210,7 +3232,7 @@ function ClientMasterPage({ clients, setClients, products, scanRouting, setScanR
               </h2>
               {dirty && <span className="w-2.5 h-2.5 rounded-full bg-orange-500 animate-pulse shrink-0" />}
             </div>
-            <div className="bg-white border border-slate-200 rounded-sm p-6 space-y-4">
+            <fieldset disabled={saving} className="bg-white border border-slate-200 rounded-sm p-6 space-y-4">
               <FieldBox label={t("clientNameLabel", lang)} error={errors.name}>
                 <TextInput value={form.name} onChange={sf("name")} hasError={!!errors.name} maxLength={100} />
                 <p className="text-xs text-slate-400 mt-0.5 text-right">{form.name.length}/100</p>
@@ -3233,7 +3255,7 @@ function ClientMasterPage({ clients, setClients, products, scanRouting, setScanR
                 <TextInput value={form.address} onChange={sf("address")} hasError={!!errors.address} maxLength={255} />
                 <p className="text-xs text-slate-400 mt-0.5 text-right">{form.address.length}/255</p>
               </FieldBox>
-            </div>
+            </fieldset>
           </div>
         </main>
       </PageContainer>
@@ -3241,7 +3263,7 @@ function ClientMasterPage({ clients, setClients, products, scanRouting, setScanR
       <footer className="grid shrink-0 grid-cols-2 gap-2 bg-[#1a3458] px-3 py-3 min-[390px]:grid-cols-3 sm:flex sm:items-center sm:gap-3 sm:px-5">
         <Btn variant="ghost" size="lg" onClick={handleNew}><Icon name="plus" size={15} />{t("newButton", lang)}</Btn>
         <div className="hidden flex-1 sm:block" />
-        <Btn variant="action" size="lg" onClick={handleSave} disabled={!dirty || Object.values(errors).some(v => v)}><Icon name="save" size={15} />{isScanRouted ? t("saveAndContinue", lang) : t("saveButton", lang)}</Btn>
+        <Btn variant="action" size="lg" onClick={handleSave} disabled={saving || !dirty || Object.values(errors).some(v => v)}><Icon name="save" size={15} />{isScanRouted ? t("saveAndContinue", lang) : t("saveButton", lang)}</Btn>
         <Btn variant="danger" size="lg" className="col-span-2 justify-center min-[390px]:col-span-1" disabled={isNew || !canDelete} title={canDelete ? undefined : deleteHint(lang)} onClick={() => void handleDelete()}>
           <Icon name="trash" size={15} />{t("deleteButton", lang)}
         </Btn>
@@ -3252,18 +3274,19 @@ function ClientMasterPage({ clients, setClients, products, scanRouting, setScanR
 
 // ---- Page 5: Product master ----
 
-function ProductMasterPage({ products, setProducts, clients, scanRouting, setScanRouting, lang, setLang, onNavigate }: {
+function ProductMasterPage({ products, setProducts, clients, scanRouting, advanceScan, initialSelection, browseGuided, lang, setLang, onNavigate }: {
   products: Product[]; setProducts: React.Dispatch<React.SetStateAction<Product[]>>;
   clients: Client[];
-  scanRouting: ScanRouting; setScanRouting: (s: ScanRouting) => void;
+  advanceScan: (route: ScanRouting) => boolean;
   lang: Lang; setLang: (l: Lang) => void;
   onNavigate: (p: Page, mode?: DeliverySlipMode, orderId?: string) => void;
-}) {
+} & GuidedPageProps<Product>) {
   const { profile } = useAuth();
   const canDelete = useCanDelete();
   const dialog = useDialog();
   const isScanRouted = scanRouting.stage === "need-product" && scanRouting.data !== null;
   const sd = scanRouting.data;
+  const scope = isScanRouted ? guidedDraftScope(scanRouting, "product") : "product";
 
   const blankForm = (): Product => ({
     id: `p${Date.now()}`,
@@ -3277,11 +3300,11 @@ function ProductMasterPage({ products, setProducts, clients, scanRouting, setSca
     drawingPaths: makeDrawings(7),
   });
 
-  const [selectedId, setSelectedId] = useDurableState("product-selection", isScanRouted ? "" : products[0]?.id ?? "", isScanRouted);
-  const [form, setForm] = useDurableState<Product>("product-form", () => isScanRouted ? blankForm() : products[0] ?? blankForm(), isScanRouted);
-  const [isNew, setIsNew] = useDurableState("product-new", isScanRouted, isScanRouted);
+  const [selectedId, setSelectedId] = useDurableState(`${scope}-selection`, initialSelection ? initialSelection.record?.id ?? "" : isScanRouted ? "" : products[0]?.id ?? "", Boolean(initialSelection));
+  const [form, setForm] = useDurableState<Product>(`${scope}-form`, () => initialSelection ? initialSelection.record ?? blankForm() : isScanRouted ? blankForm() : products[0] ?? blankForm(), Boolean(initialSelection));
+  const [isNew, setIsNew] = useDurableState(`${scope}-new`, initialSelection ? !initialSelection.record : isScanRouted, Boolean(initialSelection));
   const isWide = useIsTabletOrWider();
-  const [dirty, setDirty] = useDurableState("product-dirty", isScanRouted, isScanRouted);
+  const [dirty, setDirty] = useDurableState(`${scope}-dirty`, isScanRouted || Boolean(initialSelection && !initialSelection.record), Boolean(initialSelection));
   const [errors, setErrors] = useState<FormErrors>({});
   const [search, setSearch] = useState("");
   const [listPage, setListPage] = useState(0);
@@ -3366,6 +3389,11 @@ function ProductMasterPage({ products, setProducts, clients, scanRouting, setSca
   // useState cannot await, so the product selected on first render is loaded
   // here instead.
   useEffect(() => {
+    if (initialSelection) {
+      if (initialSelection.record) void openProduct(initialSelection.record);
+      else { setForm(form); setSelectedId(""); setIsNew(true); setDirty(true); }
+      return;
+    }
     if (isScanRouted || isNew) return;
     if (readRecovery<Product>(profile.id, "product-form")) {
       void loadDrawingUrls(form, ++signToken.current);
@@ -3427,8 +3455,6 @@ function ProductMasterPage({ products, setProducts, clients, scanRouting, setSca
     return () => controller.abort();
   }, []);
 
-  useNavigationGuard({ dirty, save: async () => { await handleSave(); return true; }, discard: () => { setDirty(false); setErrors({}); } });
-
   const addMaterial = async () => {
     if (isNew) {
       setMaterialError("Save the product before adding materials.");
@@ -3485,6 +3511,7 @@ function ProductMasterPage({ products, setProducts, clients, scanRouting, setSca
   };
 
   const handleNew = () => {
+    if (isScanRouted) { browseGuided(null); return; }
     ++signToken.current;
     setDrawingSigning(false);
     setDrawingSignError(false);
@@ -3561,14 +3588,14 @@ function ProductMasterPage({ products, setProducts, clients, scanRouting, setSca
   };
 
   const handleSave = async () => {
-    if (saveLock.current || loadingProduct || readingDrawing) return;
+    if (saveLock.current || loadingProduct || readingDrawing) return false;
     saveLock.current = true;
     setSavingProduct(true);
     try {
       const cleaned = cleanProduct(form);
       const validationProducts = (await fetchProductsPage({ search: cleaned.productNumber || cleaned.productName, pageSize: 100 })).rows;
       const errs = validateProduct(cleaned, validationProducts, isNew, lang);
-      if (Object.keys(errs).length > 0) { setErrors(errs); return; }
+      if (Object.keys(errs).length > 0) { setErrors(errs); return false; }
       const record = isNew && !/^[0-9a-f-]{36}$/i.test(cleaned.id) ? { ...cleaned, id: genUUID() } : cleaned;
       setForm(record);
 
@@ -3596,18 +3623,24 @@ function ProductMasterPage({ products, setProducts, clients, scanRouting, setSca
       setErrors({});
       setDirty(false);
       if (isScanRouted && sd) {
-        setScanRouting({ stage: "filling", data: sd });
-        onNavigate("order-entry");
+        const advanced = advanceScan({ ...scanRouting, stage: "filling", data: { ...sd, client: saved.clientName,
+          productName: saved.productName, productNumber: saved.productNumber } });
+        if (!advanced) setDirty(true);
+        return advanced;
       }
+      return true;
     } catch (err) {
       const message = err instanceof AppError && err.rc === "TXN-001" ? userError(err, lang)
         : lang === "ja" ? `製品の保存に失敗しました: ${saveErrorMessage(err, lang)}` : `Failed to save product: ${saveErrorMessage(err, lang)}`;
       void dialog.alert(message);
+      return false;
     } finally {
       saveLock.current = false;
       setSavingProduct(false);
     }
   };
+
+  useNavigationGuard({ dirty: isScanRouted || dirty, guided: isScanRouted, save: handleSave, discard: () => { setDirty(false); setErrors({}); } });
 
   const handleDelete = async () => {
     if (isNew || !(await dialog.confirm("Delete this product? You can recover it with Undo.", { tone: "danger" }))) return;
@@ -3653,7 +3686,10 @@ function ProductMasterPage({ products, setProducts, clients, scanRouting, setSca
             {filtered.length === 0 ? (
               <div className="px-4 py-6 text-sm text-slate-400 text-center">{t("noProductsFound", lang)}</div>
             ) : filtered.map(p => (
-              <button key={p.id} disabled={savingProduct || readingDrawing} onClick={() => void openProduct(p)}
+              <button key={p.id} disabled={savingProduct || readingDrawing} onClick={() => {
+                if (isScanRouted) { browseGuided(p); return; }
+                void openProduct(p);
+              }}
                 className={`w-full text-left px-4 py-3.5 border-b border-slate-100 hover:bg-slate-50 cursor-pointer transition-colors ${selectedId === p.id ? "bg-blue-50 border-l-4 border-l-[#1a3458]" : "border-l-4 border-l-transparent"}`}>
                 <div className="font-600 text-base text-slate-800 truncate">{p.productName}</div>
                 <div className="text-sm text-slate-400 font-mono truncate">{p.productNumber}</div>
@@ -4499,8 +4535,19 @@ export default function App({ lang, setLang }: { lang: Lang; setLang: (lang: Lan
   const [orders, setOrders] = useState<OrderRecord[]>(cached?.orders ?? []);
   const [dataState, setDataState] = useState<"loading" | "ready" | "error">(cached ? "ready" : "loading");
   const [dataError, setDataError] = useState("");
-  const [scanRouting, setScanRouting] = useDurableState<ScanRouting>("scan-routing", { stage: "idle", data: null });
-  const [scanOpen, setScanOpen] = useState(() => !!getOcrRecovery(profile.id));
+  const [storedScan, setStoredScan] = useState<ScanRouting>(() => readRecovery<ScanRouting>(profile.id, "scan-routing") ?? emptyScanRouting);
+  const [legacyOrderId] = useState(genUUID);
+  const scanRouting = storedScan.stage !== "idle" && !storedScan.orderId ? { ...storedScan, orderId: legacyOrderId } : storedScan;
+  useEffect(() => {
+    if (storedScan.stage !== "idle" && !storedScan.orderId) {
+      const migrated = { ...storedScan, orderId: legacyOrderId };
+      try { writeRecovery(profile.id, "scan-routing", migrated); setStoredScan(migrated); }
+      catch { /* Storage errors are reported by the recovery banner. */ }
+    }
+  }, [storedScan, legacyOrderId, profile.id]);
+  const [guidedBrowse, setGuidedBrowse] = useState<GuidedBrowse | null>(null);
+  const activeScan = guidedBrowse ? emptyScanRouting : scanRouting;
+  const [scanOpen, setScanOpen] = useState(() => storedScan.stage === "idle" && !!getOcrRecovery(profile.id));
   const [checklistOrderId, setChecklistOrderId] = useDurableState<string | null>("checklist-order", null);
   const [progressProductId, setProgressProductId] = useState<string | null>(null);
   // Orders ticked for the invoice and delivery slip. Held at the top level
@@ -4511,7 +4558,6 @@ export default function App({ lang, setLang }: { lang: Lang; setLang: (lang: Lan
   const [routePreparing, setRoutePreparing] = useState(false);
   const [routeDirection, setRouteDirection] = useState<"forward" | "back">("forward");
   const navigationGuardRef = useRef<NavigationGuard | null>(null);
-  const navigationChoiceRef = useRef<"stay" | "discard">("stay");
   const navigationRequest = useRef(0);
   const [moduleAttempt, setModuleAttempt] = useState(0);
   // React.lazy retains a rejected import. An explicit retry needs a fresh lazy
@@ -4632,6 +4678,17 @@ export default function App({ lang, setLang }: { lang: Lang; setLang: (lang: Lan
     };
   }, []);
 
+  function persistScan(route: ScanRouting) {
+    try {
+      writeRecovery(profile.id, "scan-routing", route);
+    } catch (error) {
+      void dialog.alert(saveErrorMessage(error, lang));
+      return false;
+    }
+    setStoredScan(route);
+    return true;
+  }
+
   useEffect(() => {
     const saved = (event: Event) => {
       const detail = (event as CustomEvent).detail;
@@ -4639,6 +4696,10 @@ export default function App({ lang, setLang }: { lang: Lang; setLang: (lang: Lan
       const merge = (previous: OrderRecord[]) => previous.some(order => order.id === detail.saved.id)
         ? previous.map(order => order.id === detail.saved.id ? detail.saved : order) : [detail.saved, ...previous];
       setOrders(merge);
+      if (isGuidedOrderSaved(scanRouting, detail.saved.id) && readRecovery<ScanRouting>(profile.id, "scan-routing")?.stage === "idle") {
+        setStoredScan(emptyScanRouting);
+        if (!guidedBrowse && pageRef.current === "order-entry") setGuidedBrowse({ page: "order-entry", record: detail.saved });
+      }
       const snapshot = readRecovery<{ clients: Client[]; products: Product[]; orders: OrderRecord[] }>(profile.id, "data-cache");
       if (snapshot) {
         try { writeRecovery(profile.id, "data-cache", { ...snapshot, orders: merge(snapshot.orders) }); } catch { /* recovery status warns */ }
@@ -4646,33 +4707,33 @@ export default function App({ lang, setLang }: { lang: Lang; setLang: (lang: Lan
     };
     window.addEventListener("kiyometa-order-saved", saved);
     return () => window.removeEventListener("kiyometa-order-saved", saved);
-  }, [profile.id]);
+  }, [profile.id, scanRouting, guidedBrowse]);
+
+  const confirmNavigation = async () => {
+    const guard = navigationGuardRef.current;
+    if (!guard?.dirty) return true;
+    let leave = false;
+    const request = navigationRequest.current;
+    const save = await dialog.confirm(
+      lang === "ja" ? "保存されていない変更があります。移動する前にどうしますか？" : "You have unsaved changes. What would you like to do before leaving?",
+      {
+        title: lang === "ja" ? "未保存の変更" : "Unsaved changes",
+        headerTone: "navy",
+        confirmLabel: guard.guided ? (lang === "ja" ? "保存して続行" : "Save & continue") : (lang === "ja" ? "変更を保存" : "Save changes"),
+        cancelLabel: lang === "ja" ? "ここに留まる" : "Stay",
+        secondaryActionLabel: guard.guided ? (lang === "ja" ? "下書きを残して移動" : "Keep draft and leave") : (lang === "ja" ? "変更を破棄" : "Discard changes"),
+        secondaryActionTone: guard.guided ? "default" : "danger",
+        secondaryActionPosition: "actions",
+        onSecondaryAction: () => { leave = true; if (!guard.guided) guard.discard(); },
+        actionsAlign: "start",
+      },
+    );
+    if (save) return (await guard.save()) && request === navigationRequest.current;
+    return leave;
+  };
 
   const navigate = async (p: Page, mode?: DeliverySlipMode, orderId?: string) => {
-    const guard = navigationGuardRef.current;
-    if (guard?.dirty) {
-      navigationChoiceRef.current = "stay";
-      const save = await dialog.confirm(
-        lang === "ja" ? "保存されていない変更があります。移動する前にどうしますか？" : "You have unsaved changes. What would you like to do before leaving?",
-        {
-          title: lang === "ja" ? "未保存の変更" : "Unsaved changes",
-          headerTone: "navy",
-          confirmLabel: lang === "ja" ? "変更を保存" : "Save changes",
-          cancelLabel: lang === "ja" ? "ここに留まる" : "Stay",
-          secondaryActionLabel: lang === "ja" ? "変更を破棄" : "Discard changes",
-          secondaryActionTone: "danger",
-          secondaryActionPosition: "actions",
-          onSecondaryAction: () => { navigationChoiceRef.current = "discard"; guard.discard(); },
-          actionsAlign: "start",
-        },
-      );
-      if (save) {
-        const saved = await guard.save();
-        if (!saved) return;
-      } else if (String(navigationChoiceRef.current) !== "discard") {
-        return;
-      }
-    }
+    if (!await confirmNavigation()) return;
     const request = ++navigationRequest.current;
     if (p !== "production-progress") setProgressProductId(null);
     if (mode) setDeliveryMode(mode);
@@ -4680,10 +4741,12 @@ export default function App({ lang, setLang }: { lang: Lang; setLang: (lang: Lan
     const commit = () => {
       if (request !== navigationRequest.current) return;
       setRoutePreparing(false);
-      if (p !== pageRef.current) setNavHistory(history => [...history.slice(-19), pageRef.current]);
+      const previous = pageRef.current;
+      if (p !== previous) setNavHistory(history => [...history.slice(-19), previous]);
       setRouteDirection("forward");
       startTransition(() => {
         if (p !== "management") setManagementInitialTab("users");
+        setGuidedBrowse(null);
         setPage(p);
       });
     };
@@ -4709,7 +4772,8 @@ export default function App({ lang, setLang }: { lang: Lang; setLang: (lang: Lan
 
   // Back returns to the last screen opened; with nothing on the stack it falls
   // back to Home, which is what the arrow used to do unconditionally.
-  const goBack = () => {
+  const goBack = async () => {
+    if (!await confirmNavigation()) return;
     const target = navHistory.length ? navHistory[navHistory.length - 1] : "home";
     const request = ++navigationRequest.current;
     setNavHistory(history => history.slice(0, -1));
@@ -4717,7 +4781,7 @@ export default function App({ lang, setLang }: { lang: Lang; setLang: (lang: Lan
       if (request !== navigationRequest.current) return;
       setRoutePreparing(false);
       setRouteDirection("back");
-      startTransition(() => setPage(target));
+      startTransition(() => { setGuidedBrowse(null); setPage(target); });
     };
     const preparation = preparePage(target);
     if (!preparation) { commit(); return; }
@@ -4725,9 +4789,56 @@ export default function App({ lang, setLang }: { lang: Lang; setLang: (lang: Lan
     void waitAtMost(preparation, 8000).then(commit);
   };
 
-  const openScan = () => setScanOpen(true);
+  const resumeScan = () => {
+    if (scanRouting.stage === "idle") return;
+    const target = guidedPages[scanRouting.stage];
+    if (page !== target || guidedBrowse) void navigate(target);
+  };
 
-  const handleScanApply = async (data: ScanFillData, _clientExists: boolean, _productExists: boolean) => {
+  const openScan = () => {
+    if (scanRouting.stage === "idle") setScanOpen(true);
+    else resumeScan();
+  };
+
+  const pauseGuided = async (selection: GuidedBrowse) => {
+    if (await dialog.confirm(lang === "ja" ? "登録途中の下書きを残して、別のレコードを表示しますか？" : "Keep the unfinished import on this device and open another record?", {
+      confirmLabel: lang === "ja" ? "下書きを残して移動" : "Keep draft and browse",
+      cancelLabel: lang === "ja" ? "ここに留まる" : "Stay",
+    })) setGuidedBrowse(selection);
+  };
+
+  const discardScan = async () => {
+    if (await dialog.confirm(lang === "ja" ? "このインポートの下書きを破棄しますか？登録済みのデータと送信待ちの注文は保持されます。" : "Discard this import draft? Saved records and orders already submitted for sync will be kept.", {
+      tone: "danger", confirmLabel: lang === "ja" ? "インポートを破棄" : "Discard import",
+    })) {
+      try {
+        clearGuidedImport(profile.id, scanRouting);
+        setStoredScan(emptyScanRouting);
+      } catch (error) {
+        void dialog.alert(saveErrorMessage(error, lang));
+      }
+    }
+  };
+
+  const advanceScan = (route: ScanRouting) => {
+    if (route.stage === "idle") return false;
+    if (scanRouting.stage !== "idle") {
+      const current = readRecovery<ScanRouting>(profile.id, "scan-routing");
+      if (!current || current.stage !== scanRouting.stage || current.orderId !== route.orderId) return false;
+    }
+    if (!persistScan(route)) return false;
+    const target = guidedPages[route.stage];
+    const previous = pageRef.current;
+    ++navigationRequest.current;
+    setRoutePreparing(false);
+    if (target !== previous) setNavHistory(history => [...history.slice(-19), previous]);
+    setRouteDirection("forward");
+    setGuidedBrowse(null);
+    setPage(target);
+    return true;
+  };
+
+  const handleScanApply = async (data: ScanFillData) => {
     let matchedClients: Client[];
     let matchedProducts: Product[];
     try {
@@ -4737,23 +4848,26 @@ export default function App({ lang, setLang }: { lang: Lang; setLang: (lang: Lan
       ]);
     } catch (error) {
       reportConnectivityError(error);
+      void dialog.alert(friendlyNetworkMessage(error, lang));
       return;
     }
-    setScanOpen(false);
+    if (!await confirmNavigation()) return;
     // Use the exact master names so the order always links to existing records
     // when corporate abbreviations or department suffixes differ.
     const matchedClient = findClientMatch(matchedClients, data.client);
     const client = matchedClient?.name ?? data.client;
     const clientExists = Boolean(matchedClient);
     const masterProduct = findProductMatch(matchedProducts, client, data.productName, data.productNumber);
-    const productExists = Boolean(masterProduct);
-    if (!clientExists) { setScanRouting({ stage: "need-client", data: { ...data, client } }); navigate("client-master"); return; }
-    if (!productExists) { setScanRouting({ stage: "need-product", data: { ...data, client } }); navigate("product-master"); return; }
-    setScanRouting({ stage: "filling", data: { ...data, client, productName: masterProduct?.productName ?? data.productName } });
-    navigate("order-entry");
+    if (advanceScan({
+      stage: !clientExists ? "need-client" : masterProduct ? "filling" : "need-product",
+      orderId: genUUID(),
+      data: { ...data, client, productName: masterProduct?.productName ?? data.productName },
+    })) {
+      setScanOpen(false);
+      clearOcrRecovery(profile.id);
+    }
   };
 
-  const sharedScan = { scanRouting, setScanRouting };
   // Deduplicate by id to guard against React Strict Mode double-updater runs
   const dedupedOrders = useMemo(() => {
     const seen = new Set<string>();
@@ -4790,6 +4904,17 @@ export default function App({ lang, setLang }: { lang: Lang; setLang: (lang: Lan
     <div className="app-route-frame flex h-full flex-col overflow-hidden" style={{ fontFamily: "'Work Sans', system-ui, sans-serif", fontSize: "16px" }}>
       <RecoveryStatus lang={lang} onOpenScan={openScan} scanOpen={scanOpen} onOpenProgress={orderId => void navigate("production-progress", undefined, orderId)} />
       <NetworkStatusBanner lang={lang} />
+      {scanRouting.stage !== "idle" && (
+        <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-blue-200 bg-blue-50 px-3 py-1.5 text-sm text-[#1a3458] print:hidden">
+          <span role="status" className="min-w-0 flex-1">
+            <strong>{lang === "ja" ? "OCRインポート未完了" : "Unfinished OCR import"}</strong>
+            {" · "}{scanRouting.data.orderNumber || scanRouting.data.client}
+            {" · "}{scanRouting.stage === "need-client" ? (lang === "ja" ? "取引先登録" : "Register client") : scanRouting.stage === "need-product" ? (lang === "ja" ? "製品登録" : "Register product") : (lang === "ja" ? "受注登録" : "Save order")}
+          </span>
+          <button className="rounded border border-blue-300 bg-white px-3 py-1 font-700" onClick={resumeScan}>{lang === "ja" ? "インポートを続行" : "Continue import"}</button>
+          <button className="px-2 py-1 underline" onClick={() => void discardScan()}>{lang === "ja" ? "インポートを破棄" : "Discard import"}</button>
+        </div>
+      )}
       {/* One stable boundary around every page. Because it is always mounted,
           a transition into a still-downloading module keeps the previous page
           visible instead of revealing the fallback; the fallback only appears
@@ -4814,11 +4939,29 @@ export default function App({ lang, setLang }: { lang: Lang; setLang: (lang: Lan
       <Suspense fallback={<AppShell onNavigate={navigate} title={t("appTitle", lang)} activePage={page} lang={lang} setLang={setLang}><PageLoading page={page} lang={lang} showHeader={false} /></AppShell>}>
       <div key={page} className={`route-stage flex-1 min-h-0 overflow-hidden ${routeDirection === "back" ? "route-back" : "route-forward"}`}>
         {page === "home"           && <HomePage orders={dedupedOrders} onNavigate={navigate} onOpenScan={openScan} lang={lang} setLang={setLang} />}
-        {page === "order-entry"    && <OrderEntryPage orders={dedupedOrders} setOrders={setOrders} clients={clients} products={products} onNavigate={navigate} onOpenScan={openScan} lang={lang} setLang={setLang} {...sharedScan} />}
+        {page === "order-entry"    && <OrderEntryPage
+          key={activeScan.stage === "filling" ? activeScan.orderId : "manual"}
+          scanRouting={activeScan}
+          initialSelection={guidedBrowse?.page === "order-entry" ? guidedBrowse : undefined}
+          browseGuided={record => void pauseGuided({ page: "order-entry", record })}
+          orders={dedupedOrders} setOrders={setOrders} clients={clients} products={products} onNavigate={navigate} onOpenScan={openScan} lang={lang} setLang={setLang}
+        />}
         {page === "search-billing" && <SearchBillingPage orders={dedupedOrders} setOrders={setOrders} clients={clients} products={products} onNavigate={navigate} billingOrderIds={billingOrderIds} setBillingOrderIds={setBillingOrderIds} lang={lang} setLang={setLang} />}
         {page === "invoice"        && <InvoicePage orders={dedupedOrders} clients={clients} orderIds={billingOrderIds} lang={lang} setLang={setLang} onNavigate={navigate} />}
-        {page === "client-master"  && <ClientMasterPage clients={clients} setClients={setClients} products={products} scanRouting={scanRouting} setScanRouting={setScanRouting} lang={lang} setLang={setLang} onNavigate={navigate} />}
-        {page === "product-master" && <ProductMasterPage products={products} setProducts={setProducts} clients={clients} scanRouting={scanRouting} setScanRouting={setScanRouting} lang={lang} setLang={setLang} onNavigate={navigate} />}
+        {page === "client-master"  && <ClientMasterPage
+          key={activeScan.stage === "need-client" ? activeScan.orderId : "manual"}
+          scanRouting={activeScan}
+          initialSelection={guidedBrowse?.page === "client-master" ? guidedBrowse : undefined}
+          browseGuided={record => void pauseGuided({ page: "client-master", record })}
+          clients={clients} setClients={setClients} products={products} lang={lang} setLang={setLang} onNavigate={navigate} advanceScan={advanceScan}
+        />}
+        {page === "product-master" && <ProductMasterPage
+          key={activeScan.stage === "need-product" ? activeScan.orderId : "manual"}
+          scanRouting={activeScan}
+          initialSelection={guidedBrowse?.page === "product-master" ? guidedBrowse : undefined}
+          browseGuided={record => void pauseGuided({ page: "product-master", record })}
+          products={products} setProducts={setProducts} clients={clients} lang={lang} setLang={setLang} onNavigate={navigate} advanceScan={advanceScan}
+        />}
         {page === "delivery-slip"  && <DeliverySlipPage mode={deliveryMode} orders={dedupedOrders} clients={clients} products={products} orderIds={billingOrderIds} lang={lang} setLang={setLang} onNavigate={navigate} />}
         {page === "schedule"       && <SchedulePage orders={dedupedOrders} setOrders={setOrders} products={products} onNavigate={navigate} lang={lang} setLang={setLang} />}
         {page === "production-progress" && <ProgressBoard orders={dedupedOrders} products={products} onNavigate={navigate} lang={lang} setLang={setLang} focusOrderId={checklistOrderId ?? undefined} focusProductId={progressProductId ?? undefined} />}
