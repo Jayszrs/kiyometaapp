@@ -16,7 +16,7 @@ globalThis.recoveryDb = { StaleOrderError, submitOrderOnce: async (id, order) =>
 const url = moduleUrl('orderOutbox.ts', {
   'import { supabase } from "./supabaseClient";': 'const supabase = globalThis.recoverySupabase;',
   'import { submitOrderOnce, StaleOrderError } from "./db";': 'const {submitOrderOnce, StaleOrderError} = globalThis.recoveryDb;',
-  'import { userError } from "./resultCodes";': 'const userError = () => "Save could not be confirmed.";',
+  '"./resultCodes"': JSON.stringify(moduleUrl('resultCodes.ts')),
   '"./uuid"': JSON.stringify(moduleUrl('uuid.ts')),
   '"./recoveryStorage"': JSON.stringify(storageUrl),
 });
@@ -61,13 +61,34 @@ test('double click shares one in-flight submission', async () => {
   await Promise.all([first, second]);
   assert.equal(calls, 1);
 });
-test('queued snapshot cannot be changed by further form edits', async () => {
+test('typing preserves the queued snapshot and a new explicit offline save replaces it before sending', async () => {
   navigator.onLine = false;
   const mutable = { ...order };
   await assert.rejects(outbox.saveOrderDurably(mutable, owner), outbox.QueuedOrderError);
   mutable.quantity = 77;
   assert.equal(outbox.pendingOrders(owner)[0].order.quantity, 3);
-  await assert.rejects(outbox.saveOrderDurably(mutable, owner), /earlier submission/);
+  await assert.rejects(outbox.saveOrderDurably(mutable, owner), outbox.QueuedOrderError);
+  assert.equal(outbox.pendingOrders(owner)[0].order.quantity, 77);
+});
+
+test('a re-register preserves its identity and retry reason, separating duplicate numbers from network failures', async () => {
+  const repeat = { ...order, version: undefined, orderNumber: 'REPEAT-7' };
+  behavior = async () => { throw new TypeError('Failed to fetch'); };
+  await assert.rejects(outbox.saveOrderDurably(repeat, owner, 're-register'), error => error.reason === 'connection');
+  let item = outbox.pendingOrders(owner)[0];
+  assert.equal(item.action, 're-register');
+  assert.equal(item.reason, 'connection');
+  await assert.rejects(outbox.saveOrderDurably({ ...repeat, quantity: 9 }, owner), outbox.EarlierOrderSubmissionError);
+  behavior = async () => { throw { code: '23505', status: 409 }; };
+  await outbox.syncOrders(owner);
+  item = outbox.pendingOrders(owner)[0];
+  assert.equal(item.state, 'blocked');
+  assert.equal(item.reason, 'duplicate');
+  assert.equal(item.order.orderNumber, 'REPEAT-7');
+  behavior = undefined;
+  const saved = await outbox.retryReviewedSubmission(owner, item.requestId, { ...repeat, orderNumber: 'REPEAT-8' });
+  assert.equal(saved.orderNumber, 'REPEAT-8');
+  assert.equal(saved.version, 1);
 });
 test('permission errors and real conflicts stop automatic retry and preserve fields for review', async () => {
   behavior = async () => { throw { code: '42501', message: 'permission denied' }; };

@@ -605,7 +605,7 @@ export async function submitOrderOnce(requestId: string, order: OrderRecord, own
   }), processId, "order.submit");
   if (error) throw Object.assign(error, { status });
   if (data?.conflict) throw new StaleOrderError(order.id, data.latest?.updated_by_username?.trim() || undefined);
-  if (!data?.id) throw new Error("No submission receipt returned.");
+  if (!data?.id) throw new AppError("TXN-001");
   return orderFromRow(data as OrderRow);
 }
 

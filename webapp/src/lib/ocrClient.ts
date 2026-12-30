@@ -28,7 +28,7 @@ async function authHeaders(): Promise<Record<string, string>> {
 }
 
 export class OcrError extends Error {
-  constructor(public kind: "timeout" | "unreadable" | "auth" | "busy" | "size" | "service") {
+  constructor(public kind: "timeout" | "unreadable" | "auth" | "busy" | "size" | "service" | "offline" | "connection") {
     super(kind);
   }
 }
@@ -41,14 +41,33 @@ function responseError(status: number): OcrError {
 }
 
 export function isHeicPhoto(file: File): boolean {
-  return /\.(heic|heif|hif)$/i.test(file.name) || /image\/hei[cf]/i.test(file.type);
+  return /\.(heic|heif|hif)(?:\.mp4)?$/i.test(file.name) || /image\/hei[cf]/i.test(file.type);
+}
+
+export async function hasHeifHeader(file: Blob): Promise<boolean> {
+  const bytes = new Uint8Array(await file.slice(0, 64).arrayBuffer());
+  const brand = (offset: number) => String.fromCharCode(...bytes.subarray(offset, offset + 4));
+  if (bytes.length < 16 || brand(4) !== "ftyp") return false;
+  const brands = /^(heic|heix|hevc|hevx|heim|heis|hevm|hevs|mif1|msf1)$/;
+  if (brands.test(brand(8))) return true;
+  const ftypLength = new DataView(bytes.buffer).getUint32(0);
+  for (let offset = 16; offset + 4 <= Math.min(ftypLength, bytes.length); offset += 4) {
+    if (brands.test(brand(offset))) return true;
+  }
+  return false;
+}
+
+export function namedHeifPhoto(file: File): File {
+  if (/\.(heic|heif|hif)$/i.test(file.name) && !file.type.startsWith("video/")) return file;
+  const name = file.name.replace(/(?:\.(?:heic|heif|hif))?\.[^.]+$/i, "") || "quotation-photo";
+  return new File([file], `${name}.heic`, { type: "image/heic", lastModified: file.lastModified });
 }
 
 // Decode only: creating a crop preview must never start an OCR job.
 export async function preparePhoto(file: File, signal: AbortSignal): Promise<Blob> {
-  if (!isHeicPhoto(file)) return file;
+  if (!isHeicPhoto(file) && !await hasHeifHeader(file)) return file;
   const body = new FormData();
-  body.append("file", file);
+  body.append("file", namedHeifPhoto(file));
   const headers = await authHeaders();
   headers["x-process-operation"] = "ocr.prepare_photo";
   const response = await diagnosticFetch(`${OCR_URL}/prepare-image`, {
@@ -98,7 +117,7 @@ export function clearOcrRecovery(owner: string): void {
 
 export type OcrProgress = "uploading" | "queued" | "preparing" | "recognizing" | "cleaning" | "master";
 
-export async function runOcr(file?: File, signal?: AbortSignal, onProgress?: (stage: OcrProgress) => void): Promise<OcrLine[]> {
+export async function runOcr(file?: File, signal?: AbortSignal, onProgress?: (stage: OcrProgress) => void, offlineOwner?: string): Promise<OcrLine[]> {
   const controller = new AbortController();
   const cancel = () => controller.abort();
   signal?.addEventListener("abort", cancel, { once: true });
@@ -110,8 +129,8 @@ export async function runOcr(file?: File, signal?: AbortSignal, onProgress?: (st
   let jobUrl = "";
   let headers: Record<string, string> = {};
   try {
-    const { data } = await supabase.auth.getSession();
-    const owner = data.session?.user.id;
+    const offline = !navigator.onLine;
+    const owner = offline && offlineOwner ? offlineOwner : (await supabase.auth.getSession()).data.session?.user.id;
     if (!owner) throw new OcrError("auth");
     let recovery = file ? undefined : getOcrRecovery(owner);
     if (recovery?.lines) return recovery.lines;
@@ -121,6 +140,7 @@ export async function runOcr(file?: File, signal?: AbortSignal, onProgress?: (st
       writeRecovery(owner, "ocr-job", recovery);
     }
     if (!recovery) throw new OcrError("service");
+    if (offline) throw new OcrError("offline");
     headers = await authHeaders().catch(() => { throw new OcrError("auth"); });
     recovery.processId ??= crypto.randomUUID();
     writeRecovery(owner, "ocr-job", recovery);
@@ -182,7 +202,7 @@ export async function runOcr(file?: File, signal?: AbortSignal, onProgress?: (st
     throw new OcrError("timeout");
   } catch (error) {
     if (error instanceof OcrError) throw error;
-    throw new OcrError(controller.signal.aborted ? "timeout" : "service");
+    throw new OcrError(controller.signal.aborted ? "timeout" : !navigator.onLine ? "offline" : error instanceof TypeError ? "connection" : "service");
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", cancel);

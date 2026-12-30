@@ -17,6 +17,7 @@ export function useReadRefresh<T>(
       // Keep a response paired with the handlers that issued its request.
       // A tab change can replace callbacks.current before this read completes.
       const request = callbacks.current;
+      if (navigator.onLine === false) { request.busy(false); return; }
       request.busy(true);
       try {
         const data = await request.read(signal);
@@ -37,10 +38,12 @@ export function useReadRefresh<T>(
     void current.refresh();
     const retryWhenOnline = () => { void current.refresh(); };
     window.addEventListener("online", retryWhenOnline);
+    window.addEventListener("kiyometa-resume", retryWhenOnline);
     window.addEventListener("kiyometa-retry-reads", retryWhenOnline);
     return () => {
       current.dispose();
       window.removeEventListener("online", retryWhenOnline);
+      window.removeEventListener("kiyometa-resume", retryWhenOnline);
       window.removeEventListener("kiyometa-retry-reads", retryWhenOnline);
       if (queue.current === current) queue.current = null;
     };

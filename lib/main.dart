@@ -242,7 +242,12 @@ class _WebViewHomeState extends State<WebViewHome> with WidgetsBindingObserver {
         }
       }
 
-      final readable = await Future.wait(sources.map(_webviewReadablePath));
+      final isQuotation = params.isCaptureEnabled || params.acceptTypes.any(
+        (type) => type == '.pdf' || type == 'application/pdf',
+      );
+      final readable = await Future.wait(sources.map((source) =>
+        _webviewReadablePath(source, maxDimension: isQuotation ? 2400 : 1600),
+      ));
       return readable.map((path) => Uri.file(path).toString()).toList();
     } catch (_) {
       return const <String>[];
@@ -285,9 +290,10 @@ class _WebViewHomeState extends State<WebViewHome> with WidgetsBindingObserver {
   // WebView cannot decode. Decode through the platform codec, downscaling to a
   // dimension the editor can handle, and re-wrap as PNG before handing the path
   // to the WebView. Files that are not oversized or unreadable pass through.
-  static const int _maxImageDimension = 1600;
-
-  Future<String> _webviewReadablePath(String sourcePath) async {
+  Future<String> _webviewReadablePath(
+    String sourcePath, {
+    required int maxDimension,
+  }) async {
     try {
       final bytes = await File(sourcePath).readAsBytes();
       final isHeif = _isHeifContainer(bytes);
@@ -303,13 +309,13 @@ class _WebViewHomeState extends State<WebViewHome> with WidgetsBindingObserver {
       final width = descriptor.width;
       final height = descriptor.height;
       final longest = math.max(width, height);
-      final needsDownscale = longest > _maxImageDimension;
+      final needsDownscale = longest > maxDimension;
       if (!isHeif && !needsDownscale) {
         descriptor.dispose();
         buffer.dispose();
         return sourcePath;
       }
-      final scale = needsDownscale ? _maxImageDimension / longest : 1.0;
+      final scale = needsDownscale ? maxDimension / longest : 1.0;
       descriptor.dispose();
       buffer.dispose();
 
@@ -318,9 +324,17 @@ class _WebViewHomeState extends State<WebViewHome> with WidgetsBindingObserver {
         targetWidth: (width * scale).round(),
         targetHeight: (height * scale).round(),
       );
-      final frame = await codec.getNextFrame();
-      final data = await frame.image.toByteData(format: ui.ImageByteFormat.png);
-      frame.image.dispose();
+      final ByteData? data;
+      try {
+        final frame = await codec.getNextFrame();
+        try {
+          data = await frame.image.toByteData(format: ui.ImageByteFormat.png);
+        } finally {
+          frame.image.dispose();
+        }
+      } finally {
+        codec.dispose();
+      }
       if (data == null) return sourcePath;
       final target = File('$sourcePath.decoded.png');
       await target.writeAsBytes(
@@ -342,6 +356,8 @@ class _WebViewHomeState extends State<WebViewHome> with WidgetsBindingObserver {
       final value = type.toLowerCase();
       if (value == 'application/pdf' || value == '.pdf') {
         extensions.add('pdf');
+      } else if (value == '.mp4' || value == 'video/mp4') {
+        extensions.add('mp4'); // Some shares append this to HEIF still photos.
       } else if (value.startsWith('image/')) {
         extensions.addAll(const ['jpg', 'jpeg', 'png', 'webp', 'gif', 'heic']);
       } else if (value == 'application/msword') {

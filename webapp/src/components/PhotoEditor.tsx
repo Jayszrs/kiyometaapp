@@ -127,6 +127,10 @@ export default function PhotoEditor({ file, lang, onConfirm, onCancel, onRetake 
   };
   const confirm = async () => {
     if (!image || !rotated || saving) return;
+    if (angle === 0 && crop.left === 0 && crop.top === 0 && crop.right === 100 && crop.bottom === 100) {
+      onConfirm(file);
+      return;
+    }
     setSaving(true);
     try {
       const radians = angle * Math.PI / 180;
@@ -169,7 +173,10 @@ export default function PhotoEditor({ file, lang, onConfirm, onCancel, onRetake 
     <p id="photo-crop-guidance" className="mt-1 mb-4 text-sm leading-relaxed text-slate-600">{preview
       ? (ja ? "必要な項目と文字が鮮明に写っていれば、読み取りを開始できます。" : "Check that the details are visible and the text is clear. Ready? Scan the order document.")
       : (ja ? "角を動かして必要な項目を囲み、プレビューで確認してください。" : "Drag the corners around the details you need, then preview your crop.")}</p>
-    {error && <p role="alert" className="mb-3 text-sm text-red-700">{ja ? "写真を読み込めません。撮り直してください。" : "Could not prepare this photo. Please retake it."}</p>}
+    {error && <div className="mb-3 flex flex-wrap items-center gap-2 text-sm text-red-700">
+      <p role="alert">{ja ? "写真のプレビューを準備できません。" : "Could not prepare the photo preview."}</p>
+      <button type="button" className="font-semibold underline" onClick={() => onConfirm(file)}>{ja ? "元の画像を使う" : "Scan original photo"}</button>
+    </div>}
     <div className="photo-stage flex min-h-48 items-center justify-center overflow-hidden rounded-sm bg-slate-900 p-7 sm:p-8">
       {!image && !error && <p role="status" className="flex items-center gap-2 text-sm text-white"><Icon name="loader" className="animate-spin" />{ja ? "写真を読み込み中…" : "Loading photo…"}</p>}
       <div ref={imageSurface} className={`photo-surface relative max-w-full ${!image ? "hidden" : ""}`} style={{ touchAction: "none" }}

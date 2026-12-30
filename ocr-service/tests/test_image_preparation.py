@@ -6,9 +6,19 @@ import numpy as np
 from fastapi import HTTPException, UploadFile
 from fastapi.testclient import TestClient
 import main
+from PIL import Image
+from pillow_heif import register_heif_opener
 
 
 class ImagePreparationTests(unittest.TestCase):
+    def test_mislabeled_heif_uses_primary_photo(self):
+        register_heif_opener(thumbnails=False)
+        data = io.BytesIO()
+        Image.new('RGB', (384, 256), 'white').save(data, format='HEIF')
+        with patch.object(main.cv2, 'imdecode', side_effect=AssertionError('HEIF should use its primary image')):
+            decoded = main.decode_image(data.getvalue())
+        self.assertEqual(decoded.shape, (256, 384, 3))
+
     def test_pipeline_reports_stage_at_decode_and_recognition(self):
         stages = []
         image = np.zeros((72, 128, 3), dtype=np.uint8)

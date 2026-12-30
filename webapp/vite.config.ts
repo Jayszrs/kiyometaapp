@@ -13,7 +13,7 @@ export default defineConfig({
       const version = createHash('sha256').update(assets.join('|')).digest('hex').slice(0, 16);
       this.emitFile({ type: 'asset', fileName: 'offline-sw.js', source: `
 const CACHE = 'kiyometa-shell-${version}';
-const ASSETS = ${JSON.stringify(assets)};
+const ASSETS = ${JSON.stringify([...assets, '/app-logo.png', '/favicon.png'])};
 self.addEventListener('install', event => event.waitUntil(caches.open(CACHE).then(cache => cache.addAll([...ASSETS, '/']))));
 self.addEventListener('activate', event => event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => key.startsWith('kiyometa-shell-') && key !== CACHE).map(key => caches.delete(key)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', event => {

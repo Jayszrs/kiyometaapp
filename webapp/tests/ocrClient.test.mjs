@@ -17,10 +17,35 @@ console.error=()=>{};
 after(()=>{console.error=diagnostic;});
 const normalTimer=(callback,ms)=>{if(ms<300000)queueMicrotask(callback);return 0;};
 globalThis.window=Object.assign(new EventTarget(),{location:{origin:'https://test.invalid'},setTimeout:normalTimer,clearTimeout});
-const {runOcr,OcrError,getOcrRecovery,preparePhoto,isHeicPhoto}=await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`);
+const {runOcr,OcrError,getOcrRecovery,preparePhoto,isHeicPhoto,hasHeifHeader}=await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`);
+Object.defineProperty(globalThis, 'navigator', {value:{onLine:true},configurable:true});
 const file = new File(['pixels'],'camera.jpg',{type:'image/jpeg'});
 const response=body=>({ok:true,json:async()=>body});
 const lines=[{text:'数量',x0:0,y0:0,x1:50,y1:20,score:.99}];
+
+test('an HEIC with an MP4 filename or MIME type is prepared as the full photo', async () => {
+  const bytes = Buffer.concat([Buffer.from([0,0,0,24]), Buffer.from('ftypheic\0\0\0\0mif1heic')]);
+  const mislabeled = new File([bytes], 'camera.mp4', {type:'video/mp4'});
+  assert.equal(await hasHeifHeader(mislabeled), true);
+  assert.equal(isHeicPhoto(new File([bytes], 'camera.heic.mp4')), true);
+  globalThis.fetch = async (url) => {
+    assert.match(url, /prepare-image$/);
+    return { ok:true, blob:async()=>new Blob(['full image'], {type:'image/jpeg'}) };
+  };
+  assert.equal((await preparePhoto(mislabeled,new AbortController().signal)).type, 'image/jpeg');
+});
+
+test('offline scan stores the source before waiting for the connection', async () => {
+  navigator.onLine = false;
+  globalThis.fetch = async () => { throw Error('must not upload offline'); };
+  try {
+    await assert.rejects(runOcr(file, undefined, undefined, 'ocr-user'), error => error.kind === 'offline');
+    assert.equal(getOcrRecovery('ocr-user')?.name, 'camera.jpg');
+  } finally { navigator.onLine = true; }
+  globalThis.fetch = async (_url, request) => request?.method === 'POST'
+    ? response({id:'offline-job'}) : response({status:'done',result:{lines}});
+  assert.deepEqual(await runOcr(), lines);
+});
 
 test('HEIC crop preparation converts once without starting OCR; JPEG stays local',async()=>{
   const source=new File(['heic pixels'],'tablet.HEIC');
@@ -122,7 +147,7 @@ test('frontend deadline aborts a genuinely stuck request',async()=>{
 test('extended network loss preserves the job for reconnect without another upload',async()=>{
   let uploads=0;
   globalThis.fetch=async(url,request)=>{if(request.method==='POST'){uploads++;return response({id:'scan-offline'});}throw new TypeError('network disconnected');};
-  await assert.rejects(runOcr(file),error=>error.kind==='service');
+  await assert.rejects(runOcr(file),error=>error.kind==='connection');
   assert.equal(getOcrRecovery('ocr-user').id,'scan-offline');
   globalThis.fetch=async()=>response({status:'done',result:{lines}});
   assert.deepEqual(await runOcr(),lines);assert.equal(uploads,1);

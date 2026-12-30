@@ -536,7 +536,12 @@ def decode_image(data: bytes) -> np.ndarray:
     if len(data) > MAX_UPLOAD_BYTES:
         raise ValueError("Image exceeds the upload size limit.")
     arr = np.frombuffer(data, dtype=np.uint8)
-    img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    # A HEIF can be mislabeled as MP4 by the device or after sharing. It can
+    # contain a grid of image items and thumbnails as well as the primary photo.
+    heif_brands = {b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"hevm", b"hevs", b"mif1", b"msf1"}
+    heif = data[4:8] == b"ftyp" and any(data[offset:offset + 4] in heif_brands
+        for offset in (8, *range(16, min(64, int.from_bytes(data[:4], "big")), 4)))
+    img = None if heif else cv2.imdecode(arr, cv2.IMREAD_COLOR)
     if img is None:
         # Tablet HEIC/HEIF sources are not decoded by OpenCV. Use the primary
         # full-resolution frame, including orientation metadata, not thumbnails.

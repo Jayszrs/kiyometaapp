@@ -2,15 +2,15 @@ import { buildBomTree } from "./lib/bom";
 import { createContext, lazy, Suspense, useContext, useState, useMemo, useEffect, useRef, useTransition } from "react";
 import { useAuth, useCanDelete } from "./lib/auth";
 import { fetchMasterPage, fetchClientsPage, fetchProductsPage, fetchOrdersPage, fetchOrdersForRange, fetchOrderStatusCounts, fetchProduct, fetchProductTasksByIds, markPreparationPrinted, fetchOrdersByIds, StaleOrderError, deleteOrder, upsertClient, deleteClient, upsertProduct, deleteProduct, signProductDrawings, validateDrawingFile } from "./lib/db";
-import RecoveryStatus from "./components/RecoveryStatus";
+import RecoveryStatus, { orderSubmissionReason } from "./components/RecoveryStatus";
 import { useDurableState } from "./lib/useDurableState";
 import { readRecovery, writeRecovery } from "./lib/recoveryStorage";
-import { saveOrderDurably, QueuedOrderError } from "./lib/orderOutbox";
+import { saveOrderDurably, QueuedOrderError, BlockedOrderError, EarlierOrderSubmissionError } from "./lib/orderOutbox";
 import { genUUID } from "./lib/uuid";
 import { addDaysJST, dateFromISO, endOfMonthJST, todayJST } from "./lib/date";
 import { getScheduleCalendarDays, getScheduleCalendarRange } from "./lib/calendarRange";
 import { allowedTransitions, PROGRESS_CANCELLED, transitionRejection } from "./lib/orderStatus";
-import { runOcr, OcrError, getOcrRecovery, clearOcrRecovery, type OcrLine, type OcrProgress } from "./lib/ocrClient";
+import { runOcr, OcrError, getOcrRecovery, clearOcrRecovery, hasHeifHeader, isHeicPhoto, namedHeifPhoto, type OcrLine, type OcrProgress } from "./lib/ocrClient";
 import { parseQuotation, type ScanFillData } from "./lib/parseQuotation";
 import { findClientMatch, findProductMatch } from "./lib/scanMatching";
 import { useIsTabletOrWider } from "./lib/useMediaQuery";
@@ -260,8 +260,9 @@ const ALPHANUM = /^[a-zA-Z0-9\-_ ]*$/;
 const PHONE_RE = /^[0-9\-]*$/;
 const POSTAL_RE = /^\d{3}-\d{4}$/;
 
-function validateOrder(form: OrderRecord, clients: Client[], products: Product[], lang: Lang): FormErrors {
+function validateOrder(form: OrderRecord, clients: Client[], products: Product[], lang: Lang, repeatSource?: Pick<OrderRecord, "client" | "productName"> | null): FormErrors {
   const e: FormErrors = {};
+  const sameProduct = repeatSource?.client === form.client && repeatSource?.productName === form.productName;
 
   if (!form.orderDate) e.orderDate = lang === "ja" ? "受注日が必要です。" : "Order date is required.";
 
@@ -273,17 +274,18 @@ function validateOrder(form: OrderRecord, clients: Client[], products: Product[]
 
   if (!form.client) {
     e.client = lang === "ja" ? "取引先が必要です。" : "Client is required.";
-  } else if (!clients.some(c => c.name === form.client)) {
+  } else if (!sameProduct && !clients.some(c => c.name === form.client)) {
     e.client = lang === "ja" ? "取引先マスタに存在する取引先を選択してください。" : "Client must match an existing entry in the Client Master.";
   }
 
   if (form.orderNumber.length > 50) e.orderNumber = lang === "ja" ? "最大50文字です。" : "Maximum 50 characters.";
+  if (sameProduct && !form.orderNumber) e.orderNumber = lang === "ja" ? "注文番号を入力してください。" : "Enter the order number for the repeat order.";
 
   if (!form.productName) {
     e.productName = lang === "ja" ? "製品名が必要です。" : "Product name is required.";
   } else if (form.productName.length > 100) {
     e.productName = lang === "ja" ? "最大100文字です。" : "Maximum 100 characters.";
-  } else if (!products.some(p => p.productName === form.productName)) {
+  } else if (!sameProduct && !products.some(p => p.productName === form.productName && p.clientName === form.client)) {
     e.productName = lang === "ja" ? "製品マスタに存在する製品を選択してください。" : "Product must match an existing entry in the Product Master.";
   }
 
@@ -555,7 +557,7 @@ function NetworkStatusBanner({ lang }: { lang: Lang }) {
   const offline = networkState === "offline";
   const message = lang === "ja"
     ? offline ? "オフラインです。接続が戻ると保存済みの変更を再試行します。" : "Kiyometaのサービスに接続できません。接続を確認するか、再試行してください。"
-    : offline ? "You are offline. Saved changes will retry when your connection returns." : "Kiyometa cannot reach a service. Your device is online; check the connection or retry.";
+    : offline ? "Your device is offline. Saved changes will sync when the connection returns." : "Kiyometa cannot connect. Check the network or try again.";
   return (
     <div className={`network-banner-slot ${visible ? "is-visible" : "is-closing"}`} aria-hidden={!visible}>
       <div className="network-banner-clip">
@@ -751,8 +753,11 @@ const SCAN_FIELD_LABEL: Record<string, keyof typeof LABELS> = {
 };
 
 function saveErrorMessage(error: unknown, lang: Lang): string {
-  if (error instanceof QueuedOrderError && lang === "ja") return "端末に送信を保存しました。再接続またはアプリ再起動後に同期します。";
-  if (isConnectivityError(error)) return friendlyNetworkMessage(error, lang);
+  if (error instanceof QueuedOrderError) return orderSubmissionReason({ reason: error.reason, state: "pending" }, lang);
+  if (error instanceof BlockedOrderError) return `${error.submission.order.orderNumber || error.submission.order.productName} · ${orderSubmissionReason(error.submission, lang)}`;
+  if (error instanceof EarlierOrderSubmissionError) return lang === "ja"
+    ? "前回の送信結果を確認中です。今回の編集は端末の下書きに保存されています。前回の同期後にもう一度保存してください。"
+    : "An earlier submission is awaiting confirmation. These edits are saved as a draft on this device. Save them after the first submission syncs.";
   return friendlyNetworkMessage(error, lang);
 }
 
@@ -790,11 +795,19 @@ function ScanModal({ clients, products, onClose, onApply, lang }: {
 
   const [loadingStep, setLoadingStep] = useState(0);
 
-  const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const chosen = e.target.files?.[0];
+    const fromCamera = e.target === cameraRef.current;
     e.target.value = "";
-    if (!file) return;
-    if (e.target === cameraRef.current || file.type.startsWith("image/") || /\.(heic|heif|hif)$/i.test(file.name)) {
+    if (!chosen) return;
+    const heif = isHeicPhoto(chosen) || await hasHeifHeader(chosen).catch(() => false);
+    const file = heif ? namedHeifPhoto(chosen) : chosen;
+    if (!heif && (file.type.startsWith("video/") || /\.mp4$/i.test(file.name))) {
+      setError(lang === "ja" ? "動画ではなく注文書の写真またはPDFを選択してください。" : "Choose a photo or PDF of the order document.");
+      return;
+    }
+    if (!navigator.onLine && heif) { setPhoto(null); setEditingPhoto(false); void scanFile(file); return; }
+    if (fromCamera || file.type.startsWith("image/") || heif) {
       setPhoto(file); setEditingPhoto(true); setError(null);
     } else { setPhoto(null); setEditingPhoto(false); void scanFile(file); }
   };
@@ -811,7 +824,7 @@ function ScanModal({ clients, products, onClose, onApply, lang }: {
     try {
       const lines = await runOcr(file, controller.signal, stage => {
         if (requestRef.current === controller && !controller.signal.aborted) setLoadingStep(OCR_STAGES.indexOf(stage));
-      });
+      }, profile.id);
       if (controller.signal.aborted) return;
       setLoadingStep(4);
       const parsed = parseQuotation(lines, lang);
@@ -834,6 +847,11 @@ function ScanModal({ clients, products, onClose, onApply, lang }: {
       setResolvedAlerts(new Set());
     } catch (err) {
       if (requestRef.current === controller && !controller.signal.aborted) {
+        if (err instanceof OcrError && (err.kind === "offline" || err.kind === "connection")) {
+          setError(lang === "ja" ? "スキャンを端末に保存しました。接続が戻ると読み取りを再開します。" : "Scan saved on this device. It will resume when the connection returns.");
+          reportConnectivityError(new TypeError("network connection interrupted"));
+          return;
+        }
         if (isConnectivityError(err)) {
           reportConnectivityError(err);
           return;
@@ -854,11 +872,12 @@ function ScanModal({ clients, products, onClose, onApply, lang }: {
   };
 
   useEffect(() => {
-    const resume = () => { if (getOcrRecovery(profile.id) && !scanLinesRef.current && !requestRef.current) void scanFile(); };
+    const resume = () => { if (navigator.onLine && getOcrRecovery(profile.id) && !scanLinesRef.current && !requestRef.current) void scanFile(); };
     resume();
     window.addEventListener("online", resume);
     window.addEventListener("kiyometa-resume", resume);
-    return () => { window.removeEventListener("online", resume); window.removeEventListener("kiyometa-resume", resume); };
+    const timer = window.setInterval(resume, 30_000);
+    return () => { window.removeEventListener("online", resume); window.removeEventListener("kiyometa-resume", resume); window.clearInterval(timer); };
   }, []);
 
   const clearCustom = () => {
@@ -933,7 +952,7 @@ return (
                   {busy ? t("workingOnDoc", lang) : t("captureHeading", lang)}
                 </p>
               </div>
-              <input hidden type="file" ref={uploadRef} accept="image/*,.heic,.heif,.pdf" onChange={handleFile} />
+              <input hidden type="file" ref={uploadRef} accept="image/*,.heic,.heif,.pdf,.mp4" onChange={handleFile} />
               <input hidden type="file" ref={cameraRef} accept="image/*" capture="environment" onChange={handleFile} />
               <div className="grid grid-cols-1 gap-2">
                 <Btn variant="outline" onClick={() => uploadRef.current?.click()} disabled={busy || editingPhoto}>
@@ -1586,6 +1605,10 @@ function OrderEntryPage({ orders, setOrders, clients, products, scanRouting, set
     : blankForm()), isFilling);
   const formBaselineRef = useRef(JSON.stringify(form));
   const [isNew, setIsNew] = useDurableState("entry-new", true);
+  const [repeatSource, setRepeatSource] = useDurableState<Pick<OrderRecord, "client" | "productName"> | null>("entry-repeat-source", null);
+  const repeating = isNew && !!repeatSource;
+  const [listRefresh, setListRefresh] = useState(0);
+  const [usingCachedOrders, setUsingCachedOrders] = useState(!navigator.onLine);
   const [errors, setErrors] = useState<FormErrors>({});
   const [suggestionField, setSuggestionField] = useState<"client" | "product" | null>(null);
   const clientInput = useRef<HTMLInputElement>(null);
@@ -1612,7 +1635,8 @@ function OrderEntryPage({ orders, setOrders, clients, products, scanRouting, set
     // mounted (the mount-time prefill above covers fresh navigations).
     if (scanRouting.stage === "filling" && scanRouting.data) {
       const d = scanRouting.data;
-      setForm(prev => ({ ...prev, id: `o${Date.now()}`, orderDate: d.orderDate, deliveryDate: d.deliveryDate, client: d.client, orderNumber: d.orderNumber, productName: d.productName, quantity: d.quantity, orderAmount: d.orderAmount }));
+      setForm({ ...blankForm(), orderDate: d.orderDate, deliveryDate: d.deliveryDate, client: d.client, orderNumber: d.orderNumber, productName: d.productName, quantity: d.quantity, orderAmount: d.orderAmount });
+      setRepeatSource(null);
       setIsNew(true); setSelectedId(""); setErrors({});
       setScanRouting({ stage: "idle", data: null });
     }
@@ -1628,18 +1652,32 @@ function OrderEntryPage({ orders, setOrders, clients, products, scanRouting, set
 
   const selectedProgresses = useMemo(() => Object.entries(progressFilter).filter(([, enabled]) => enabled).map(([status]) => status), [progressFilter]);
   useEffect(() => {
+    const retry = () => { setUsingCachedOrders(!navigator.onLine); setListRefresh(value => value + 1); };
+    const events = ["online", "offline", "kiyometa-resume", "kiyometa-retry-reads", "kiyometa-order-saved"];
+    for (const event of events) window.addEventListener(event, retry);
+    return () => { for (const event of events) window.removeEventListener(event, retry); };
+  }, []);
+  useEffect(() => {
+    if (!navigator.onLine) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       void fetchOrdersPage({ page: listPage, pageSize: 50, search: searchText,
         fromDate: deliveryFilterOn ? deliveryFilterDate : undefined, statuses: selectedProgresses,
         sortBy: sortBy === "delivery" ? "delivery_date" : "order_date", ascending: sortDir === "asc", signal: controller.signal })
-        .then(({ rows, total }) => setOrderPage({ rows, total }))
-        .catch(error => { if (!controller.signal.aborted) reportConnectivityError(error); });
+        .then(({ rows, total }) => { if (!controller.signal.aborted) { setOrderPage({ rows, total }); setUsingCachedOrders(false); } })
+        .catch(error => { if (!controller.signal.aborted) { setUsingCachedOrders(true); reportConnectivityError(error); } });
     }, 180);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [listPage, searchText, deliveryFilterOn, deliveryFilterDate, selectedProgresses, sortBy, sortDir]);
+  }, [listPage, searchText, deliveryFilterOn, deliveryFilterDate, selectedProgresses, sortBy, sortDir, listRefresh]);
   useEffect(() => setListPage(0), [searchText, deliveryFilterOn, deliveryFilterDate, selectedProgresses, sortBy, sortDir]);
-  const filtered = orderPage.rows;
+  const searchTerm = searchText.trim().toLowerCase();
+  const sortField = sortBy === "delivery" ? "deliveryDate" : "orderDate";
+  const cachedOrders = usingCachedOrders ? orders.filter(order => selectedProgresses.includes(order.progress)
+    && (!deliveryFilterOn || order.deliveryDate >= deliveryFilterDate)
+    && [order.client, order.productName, order.orderNumber].some(value => value.toLowerCase().includes(searchTerm)))
+    .sort((a, b) => (sortDir === "asc" ? 1 : -1) * a[sortField].localeCompare(b[sortField])) : [];
+  const filtered = usingCachedOrders ? cachedOrders.slice(listPage * 50, (listPage + 1) * 50) : orderPage.rows;
+  const orderCount = usingCachedOrders ? cachedOrders.length : orderPage.total;
 
   const sf = (v: keyof OrderRecord) => (e: string) => {
     setForm(prev => ({ ...prev, [v]: e }));
@@ -1647,7 +1685,7 @@ function OrderEntryPage({ orders, setOrders, clients, products, scanRouting, set
   };
 
   const setProductByName = (name: string) => {
-    const p = products.find(pt => pt.productName === name);
+    const p = products.find(pt => pt.productName === name && pt.clientName === form.client);
     const perUnit = p ? p.tasks.reduce((s, t) => s + (Number(t.time) || 0), 0) : 0;
     const total = perUnit * Math.max(form.quantity || 0, 1);
     const unitPrice = p && p.unitPrice !== "" ? Number(p.unitPrice) : 0;
@@ -1656,18 +1694,10 @@ function OrderEntryPage({ orders, setOrders, clients, products, scanRouting, set
   };
 
   const reRegisterOrder = () => {
-    const source = form;
-    const next = blankForm();
-    setForm({
-      ...next,
-      client: source.client,
-      productName: source.productName,
-      orderDate: today,
-      deliveryDate: today,
-      quantity: 1,
-      orderAmount: products.find(product => product.clientName === source.client && product.productName === source.productName)?.unitPrice || 0,
-      requiredManhours: products.find(product => product.clientName === source.client && product.productName === source.productName)?.tasks.reduce((sum, task) => sum + (Number(task.time) || 0), 0) || 0,
-    });
+    if (isNew || form.version == null) return;
+    setRepeatSource({ client: form.client, productName: form.productName });
+    setForm({ ...blankForm(), client: form.client, productName: form.productName, orderDate: todayJST(),
+      deliveryDate: "", quantity: 0, orderAmount: -1 });
     setIsNew(true);
     setSelectedId("");
     setErrors({});
@@ -1677,16 +1707,25 @@ function OrderEntryPage({ orders, setOrders, clients, products, scanRouting, set
     const controller = new AbortController();
     const needle = normalizeSuggestionText(form.client.trim());
     if (!needle) { setClientSuggestions([]); return () => controller.abort(); }
-    const timer = window.setTimeout(() => void fetchClientsPage({ search: needle, pageSize: 6, signal: controller.signal }).then(page => setClientSuggestions(page.rows)).catch(() => undefined), 150);
+    const cached = () => setClientSuggestions(clients.filter(client => normalizeSuggestionText(client.name).toLowerCase().includes(needle.toLowerCase())).slice(0, 6));
+    if (!navigator.onLine) { cached(); return () => controller.abort(); }
+    const timer = window.setTimeout(() => void fetchClientsPage({ search: needle, pageSize: 6, signal: controller.signal })
+      .then(page => { if (!controller.signal.aborted) setClientSuggestions(page.rows); })
+      .catch(() => { if (!controller.signal.aborted) cached(); }), 150);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [form.client]);
+  }, [clients, form.client]);
   useEffect(() => {
     const controller = new AbortController();
     const needle = form.productName.trim();
     if (!needle) { setProductSuggestions([]); return () => controller.abort(); }
-    const timer = window.setTimeout(() => void fetchProductsPage({ search: needle, client: form.client || undefined, pageSize: 6, signal: controller.signal }).then(page => setProductSuggestions(page.rows)).catch(() => undefined), 150);
+    const cached = () => setProductSuggestions(products.filter(product => (!form.client || product.clientName === form.client)
+      && [product.productName, product.productNumber].some(value => value.toLowerCase().includes(needle.toLowerCase()))).slice(0, 6));
+    if (!navigator.onLine) { cached(); return () => controller.abort(); }
+    const timer = window.setTimeout(() => void fetchProductsPage({ search: needle, client: form.client || undefined, pageSize: 6, signal: controller.signal })
+      .then(page => { if (!controller.signal.aborted) setProductSuggestions(page.rows); })
+      .catch(() => { if (!controller.signal.aborted) cached(); }), 150);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [form.client, form.productName]);
+  }, [products, form.client, form.productName]);
   const matchingOrderHistory = useMemo(
     () => orders.filter(order => order.client === form.client && order.productName === form.productName).slice(0, 20),
     [form.client, form.productName, orders],
@@ -1718,17 +1757,17 @@ function OrderEntryPage({ orders, setOrders, clients, products, scanRouting, set
     },
   });
 
-  const handleNew = () => { const blank = blankForm(); formBaselineRef.current = JSON.stringify(blank); setForm(blank); setIsNew(true); setSelectedId(""); setErrors({}); };
+  const handleNew = () => { const blank = blankForm(); formBaselineRef.current = JSON.stringify(blank); setForm(blank); setIsNew(true); setRepeatSource(null); setSelectedId(""); setErrors({}); };
 
   const handleSave = async () => {
     const cleaned = cleanOrder(form);
     setForm(cleaned);
-    const errs = validateOrder(cleaned, clients, products, lang);
+    const errs = validateOrder(cleaned, [...clients, ...clientSuggestions], [...products, ...productSuggestions], lang, repeating ? repeatSource : null);
     if (Object.keys(errs).length > 0) { setErrors(errs); return false; }
-    const record = isNew && !/^[0-9a-f-]{36}$/i.test(cleaned.id) ? { ...cleaned, id: newId() } : cleaned;
+    const record = isNew ? { ...cleaned, id: /^[0-9a-f-]{36}$/i.test(cleaned.id) ? cleaned.id : newId(), version: undefined } : cleaned;
     setForm(record);
     try {
-      const saved = await saveOrderDurably(record, profile.id);
+      const saved = await saveOrderDurably(record, profile.id, repeating ? "re-register" : isNew ? "register" : "edit");
       formBaselineRef.current = JSON.stringify(saved);
       setOrders(prev => prev.some(o => o.id === saved.id)
         ? prev.map(o => o.id === saved.id ? saved : o)
@@ -1737,9 +1776,15 @@ function OrderEntryPage({ orders, setOrders, clients, products, scanRouting, set
       if (readRecovery<OrderRecord>(profile.id, "entry-form")?.id === saved.id) {
         setSelectedId(saved.id);
         setIsNew(false);
+        setRepeatSource(null);
       }
     } catch (err) {
-      dialog.alert(err instanceof QueuedOrderError ? saveErrorMessage(err, lang) : lang === "ja" ? `受注の保存に失敗しました: ${saveErrorMessage(err, lang)}` : `Failed to save order: ${saveErrorMessage(err, lang)}`);
+      if (err instanceof QueuedOrderError) {
+        formBaselineRef.current = JSON.stringify(record);
+        setErrors({});
+        return true;
+      }
+      void dialog.alert(saveErrorMessage(err, lang));
       return false;
     }
     setErrors({});
@@ -1750,7 +1795,7 @@ function OrderEntryPage({ orders, setOrders, clients, products, scanRouting, set
   useNavigationGuard({
     dirty: orderDraftDirty,
     save: handleSave,
-    discard: () => { const blank = blankForm(); formBaselineRef.current = JSON.stringify(blank); setForm(blank); setIsNew(true); setSelectedId(""); setErrors({}); },
+    discard: handleNew,
   });
 
   const handleDelete = async () => {
@@ -1892,7 +1937,7 @@ function OrderEntryPage({ orders, setOrders, clients, products, scanRouting, set
 
           <div className="flex-1 overflow-y-auto min-h-0">
             {filtered.map(o => (
-              <button key={o.id} onClick={() => { formBaselineRef.current = JSON.stringify(o); setForm(o); setSelectedId(o.id); setIsNew(false); setErrors({}); }}
+              <button key={o.id} onClick={() => { formBaselineRef.current = JSON.stringify(o); setForm(o); setSelectedId(o.id); setIsNew(false); setRepeatSource(null); setErrors({}); }}
                 className={`w-full text-left px-3 py-3 border-b border-slate-200 hover:bg-white cursor-pointer transition-colors ${selectedId === o.id ? "bg-blue-50 border-l-4 border-l-[#1a3458]" : "border-l-4 border-l-transparent"}`}>
                 <div className="flex items-center justify-between mb-0.5">
                   <span className="text-xs text-slate-500 font-mono font-600">{lang === "ja" ? `(納)${o.deliveryDate}` : `(Dlv)${o.deliveryDate}`}</span>
@@ -1912,8 +1957,8 @@ function OrderEntryPage({ orders, setOrders, clients, products, scanRouting, set
           </div>
           <div className="flex shrink-0 items-center justify-between gap-2 border-t border-slate-200 p-2 text-xs text-slate-500">
             <button type="button" disabled={listPage === 0} onClick={() => setListPage(page => Math.max(0, page - 1))} className="rounded border border-slate-300 px-2 py-1 disabled:opacity-40">{lang === "ja" ? "前へ" : "Previous"}</button>
-            <span>{listPage + 1} / {Math.max(1, Math.ceil(orderPage.total / 50))}</span>
-            <button type="button" disabled={(listPage + 1) * 50 >= orderPage.total} onClick={() => setListPage(page => page + 1)} className="rounded border border-slate-300 px-2 py-1 disabled:opacity-40">{lang === "ja" ? "次へ" : "Next"}</button>
+            <span>{listPage + 1} / {Math.max(1, Math.ceil(orderCount / 50))}</span>
+            <button type="button" disabled={(listPage + 1) * 50 >= orderCount} onClick={() => setListPage(page => page + 1)} className="rounded border border-slate-300 px-2 py-1 disabled:opacity-40">{lang === "ja" ? "次へ" : "Next"}</button>
           </div>
         </aside>
 
@@ -1921,6 +1966,9 @@ function OrderEntryPage({ orders, setOrders, clients, products, scanRouting, set
 
         {/* Column 3: Main Activity Form */}
         <main className="page-enter responsive-main flex-1 overflow-y-auto min-h-0 bg-white">
+          {repeating && <p role="status" className="border-b border-blue-200 bg-blue-50 px-4 py-2 text-sm text-blue-900">{lang === "ja"
+            ? "同じ製品を再登録します。新しい納期、数量、受注金額、注文番号を入力してください。"
+            : "Re-registering this product. Enter the new delivery date, quantity, total price, and order number."}</p>}
 
           {/* Scan bar */}
           <div className="flex items-center justify-between px-4 py-2 bg-slate-50 border-b border-slate-200 shrink-0">
@@ -1972,8 +2020,8 @@ function OrderEntryPage({ orders, setOrders, clients, products, scanRouting, set
               <div>
                 <label htmlFor="order-client" className="block text-sm font-700 text-slate-600 mb-1">{L("client")}</label>
                 <div className="relative" {...suggestionEvents(clientInput.current)}>
-                  <input id="order-client" ref={clientInput} value={form.client} onFocus={() => setSuggestionField("client")} onChange={e => { sf("client")(e.target.value); setSuggestionField("client"); }} placeholder={L("selectPlaceholder")} className={inputCls(!!errors.client) + " pr-3"} autoComplete="off" />
-                  {suggestionField === "client" && clientSuggestions.length > 0 && <SuggestionPopover anchor={clientInput.current}>
+                  <input id="order-client" ref={clientInput} readOnly={repeating} value={form.client} onFocus={() => setSuggestionField("client")} onChange={e => { sf("client")(e.target.value); setSuggestionField("client"); }} placeholder={L("selectPlaceholder")} className={inputCls(!!errors.client) + " pr-3"} autoComplete="off" />
+                  {!repeating && suggestionField === "client" && clientSuggestions.length > 0 && <SuggestionPopover anchor={clientInput.current}>
                     {clientSuggestions.map(client => <button type="button" key={client.id} onMouseDown={event => event.preventDefault()} onClick={() => { sf("client")(client.name); setSuggestionField(null); }} className="suggestion-item block w-full px-3 py-2 text-left text-sm text-slate-700 hover:bg-blue-50">{suggestionParts(client.name, form.client)}</button>)}
                   </SuggestionPopover>}
                 </div>
@@ -1996,8 +2044,8 @@ function OrderEntryPage({ orders, setOrders, clients, products, scanRouting, set
               <div>
                 <label htmlFor="order-product" className="block text-sm font-700 text-slate-600 mb-1">{L("productName")}</label>
                 <div className="relative" {...suggestionEvents(productInput.current)}>
-                  <input id="order-product" ref={productInput} value={form.productName} onFocus={() => setSuggestionField("product")} onChange={e => { setForm(prev => ({ ...prev, productName: e.target.value })); setErrors(prev => ({ ...prev, productName: "" })); setSuggestionField("product"); }} placeholder={L("selectPlaceholder")} className={inputCls(!!errors.productName) + " pr-3"} autoComplete="off" />
-                  {suggestionField === "product" && productSuggestions.length > 0 && <SuggestionPopover anchor={productInput.current}>
+                  <input id="order-product" ref={productInput} readOnly={repeating} value={form.productName} onFocus={() => setSuggestionField("product")} onChange={e => { setForm(prev => ({ ...prev, productName: e.target.value })); setErrors(prev => ({ ...prev, productName: "" })); setSuggestionField("product"); }} placeholder={L("selectPlaceholder")} className={inputCls(!!errors.productName) + " pr-3"} autoComplete="off" />
+                  {!repeating && suggestionField === "product" && productSuggestions.length > 0 && <SuggestionPopover anchor={productInput.current}>
                     {productSuggestions.map(product => <button type="button" key={product.id} onMouseDown={event => event.preventDefault()} onClick={() => { setProductByName(product.productName); setSuggestionField(null); }} className="suggestion-item block w-full px-3 py-2 text-left text-sm text-slate-700 hover:bg-blue-50"><span className="block">{suggestionParts(product.productName, form.productName)}</span><span className="font-mono text-xs text-slate-400">{product.productNumber}</span></button>)}
                   </SuggestionPopover>}
                 </div>
@@ -2006,8 +2054,8 @@ function OrderEntryPage({ orders, setOrders, clients, products, scanRouting, set
               <div>
                 <label className="block text-sm font-700 text-slate-600 mb-1">{L("productNumber")}</label>
                 <div className="relative">
-                  <select
-                    value={products.find(p => p.productName === form.productName)?.productNumber ?? ""}
+                  <select disabled={repeating}
+                    value={products.find(p => p.productName === form.productName && p.clientName === form.client)?.productNumber ?? ""}
                     onChange={e => {
                       const p = products.find(x => x.productNumber === e.target.value);
                       setProductByName(p?.productName ?? "");
@@ -2024,10 +2072,10 @@ function OrderEntryPage({ orders, setOrders, clients, products, scanRouting, set
                   onChange={e => {
                     const c = e.target.value.replace(/^0+(?=\d)/, "");
                     const qty = c === "" ? 0 : parseInt(c, 10);
-                    const p = products.find(pt => pt.productName === form.productName);
+                    const p = products.find(pt => pt.productName === form.productName && pt.clientName === form.client);
                     const unitPrice = p && p.unitPrice !== "" ? Number(p.unitPrice) : 0;
                     const perUnitMinutes = p ? p.tasks.reduce((sum, task) => sum + (Number(task.time) || 0), 0) : 0;
-                    setForm(prev => ({ ...prev, quantity: qty, orderAmount: qty * unitPrice, requiredManhours: qty * perUnitMinutes }));
+                    setForm(prev => ({ ...prev, quantity: qty, orderAmount: repeating ? prev.orderAmount : qty * unitPrice, requiredManhours: Math.round(qty * perUnitMinutes) }));
                     setErrors(prev => ({ ...prev, quantity: "", orderAmount: "", requiredManhours: "" }));
                   }}
                   list="quantity-history" className={inputCls(!!errors.quantity)} />
@@ -2037,11 +2085,11 @@ function OrderEntryPage({ orders, setOrders, clients, products, scanRouting, set
               <div>
                 <label className="block text-sm font-700 text-slate-600 mb-1">
                   {L("orderAmount")}
-                  <span className="ml-1.5 text-xs font-600 text-blue-400">({L("autoBadge")})</span>
+                  {!repeating && <span className="ml-1.5 text-xs font-600 text-blue-400">({L("autoBadge")})</span>}
                 </label>
                 <div className="flex gap-1.5">
-                  <input type="number" value={form.orderAmount === 0 ? "" : form.orderAmount}
-                    list="amount-history" onChange={e => { const c = e.target.value.replace(/^0+(?=\d)/, ""); setForm(prev => ({ ...prev, orderAmount: c === "" ? 0 : parseInt(c, 10) })); setErrors(prev => ({ ...prev, orderAmount: "" })); }}
+                  <input type="number" min={0} max={999999999} value={form.orderAmount < 0 || (!repeating && form.orderAmount === 0) ? "" : form.orderAmount}
+                    list="amount-history" onChange={e => { const c = e.target.value.replace(/^0+(?=\d)/, ""); setForm(prev => ({ ...prev, orderAmount: c === "" ? (repeating ? -1 : 0) : Number(c) })); setErrors(prev => ({ ...prev, orderAmount: "" })); }}
                     className={`flex-1 min-w-0 px-3 py-2 text-base border rounded-sm bg-white focus:outline-none focus:ring-2 transition-colors ${errors.orderAmount ? "border-red-400" : "border-slate-300 focus:border-[#1a3458] focus:ring-[#1a3458]/20"}`} />
                   <datalist id="amount-history">{matchingOrderHistory.map(order => <option key={order.id} value={order.orderAmount} />)}</datalist>
                   <span className="flex items-center text-base font-700 text-slate-600 shrink-0">{L("yenUnit")}</span>
@@ -2273,7 +2321,8 @@ function SearchBillingPage({ orders: _orders, setOrders, clients, products, onNa
       setOrders(prev => prev.map(o => o.id === saved.id ? saved : o));
       setPanelForm(current => current.id === saved.id ? { ...current, version: saved.version } : current);
     } catch (err) {
-      dialog.alert(err instanceof QueuedOrderError ? saveErrorMessage(err, lang) : lang === "ja" ? `受注の保存に失敗しました: ${saveErrorMessage(err, lang)}` : `Failed to save order: ${saveErrorMessage(err, lang)}`);
+      if (err instanceof QueuedOrderError) { panelBaselineRef.current = JSON.stringify(panelForm); return; }
+      void dialog.alert(saveErrorMessage(err, lang));
     }
   };
 
@@ -4115,7 +4164,8 @@ const [calendarLoading, setCalendarLoading] = useState(true);
       setSaved(true);
       window.setTimeout(() => setSaved(false), 2000);
     } catch (err) {
-      dialog.alert(err instanceof QueuedOrderError ? saveErrorMessage(err, lang) : lang === "ja" ? `受注の保存に失敗しました: ${saveErrorMessage(err, lang)}` : `Failed to save order: ${saveErrorMessage(err, lang)}`);
+      if (err instanceof QueuedOrderError) { setDirty(false); return; }
+      void dialog.alert(saveErrorMessage(err, lang));
     }
   };
 
@@ -4329,22 +4379,25 @@ function ChecklistPage({ orderId, orders, setOrders, products, onNavigate, lang 
     const updated = { ...order, completedTasks: newCompleted };
     setDraft(updated);
     try {
-      const persisted = await saveOrderDurably(updated, profile.id);
+      const persisted = await saveOrderDurably(updated, profile.id, "progress");
       setOrders(prev => prev.map(o => o.id === order.id ? persisted : o));
       setDraft(current => current?.id === persisted.id ? { ...current, version: persisted.version } : current);
     } catch (err) {
-      dialog.alert(err instanceof QueuedOrderError ? saveErrorMessage(err, lang) : lang === "ja" ? `作業の進捗保存に失敗しました: ${saveErrorMessage(err, lang)}` : `Failed to save task progress: ${saveErrorMessage(err, lang)}`);
+      if (!(err instanceof QueuedOrderError)) void dialog.alert(saveErrorMessage(err, lang));
     }
   };
 
   const handleSaveAndReturn = async () => {
     try {
       if (JSON.stringify(order.completedTasks) !== JSON.stringify(serverOrder?.completedTasks)) {
-        const persisted = await saveOrderDurably(order, profile.id);
+        const persisted = await saveOrderDurably(order, profile.id, "progress");
         setOrders(previous => previous.map(row => row.id === persisted.id ? persisted : row));
       }
       onNavigate("order-entry");
-    } catch (error) { void dialog.alert(saveErrorMessage(error, lang)); }
+    } catch (error) {
+      if (error instanceof QueuedOrderError) onNavigate("order-entry");
+      else void dialog.alert(saveErrorMessage(error, lang));
+    }
   };
 
   const productNumber = product?.productNumber || "-";
@@ -4583,7 +4636,13 @@ export default function App({ lang, setLang }: { lang: Lang; setLang: (lang: Lan
     const saved = (event: Event) => {
       const detail = (event as CustomEvent).detail;
       if (detail.owner !== profile.id) return;
-      setOrders(previous => previous.some(order => order.id === detail.saved.id) ? previous.map(order => order.id === detail.saved.id ? detail.saved : order) : [detail.saved, ...previous]);
+      const merge = (previous: OrderRecord[]) => previous.some(order => order.id === detail.saved.id)
+        ? previous.map(order => order.id === detail.saved.id ? detail.saved : order) : [detail.saved, ...previous];
+      setOrders(merge);
+      const snapshot = readRecovery<{ clients: Client[]; products: Product[]; orders: OrderRecord[] }>(profile.id, "data-cache");
+      if (snapshot) {
+        try { writeRecovery(profile.id, "data-cache", { ...snapshot, orders: merge(snapshot.orders) }); } catch { /* recovery status warns */ }
+      }
     };
     window.addEventListener("kiyometa-order-saved", saved);
     return () => window.removeEventListener("kiyometa-order-saved", saved);
@@ -4729,7 +4788,7 @@ export default function App({ lang, setLang }: { lang: Lang; setLang: (lang: Lan
 
   return (
     <div className="app-route-frame flex h-full flex-col overflow-hidden" style={{ fontFamily: "'Work Sans', system-ui, sans-serif", fontSize: "16px" }}>
-      <RecoveryStatus lang={lang} onOpenScan={openScan} scanOpen={scanOpen} />
+      <RecoveryStatus lang={lang} onOpenScan={openScan} scanOpen={scanOpen} onOpenProgress={orderId => void navigate("production-progress", undefined, orderId)} />
       <NetworkStatusBanner lang={lang} />
       {/* One stable boundary around every page. Because it is always mounted,
           a transition into a still-downloading module keeps the previous page

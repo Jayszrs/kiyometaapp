@@ -8,14 +8,17 @@ Storage failures show a persistent warning; submitting an order fails before
 sending if its pending action cannot be stored.
 
 Order Submit creates a durable outbox entry before authentication/network work.
-The pending banner explicitly distinguishes an unconfirmed submission from a
-confirmed save. It retries on reconnect, app resume, startup and at 30-second
+Pending submissions show the operation, order number, product and reason for
+retry or review. Re-register creates a separate order after the operator enters
+the new delivery date, order number, quantity, and total. It can be queued while
+offline. Order and production-stage submissions retry on reconnect, app resume, startup and at 30-second
 intervals while the app runs. `submit_order_once` atomically commits the order
 and a receipt under the originating authenticated account. Repeating the same
 request returns that receipt without repeating audit/stock effects. Permission,
 validation and version conflicts require review; they never overwrite another
 operator automatically. Review displays the latest editor and server versus
-requested values. Edits made after Submit remain unsent.
+requested values. Typing after Submit remains a draft. A second explicit Save
+can update a submission that has not been sent yet.
 
 OCR saves the corrected source in IndexedDB before upload and persists its job
 ID/result. Closing the modal/app detaches polling; it does not cancel server
@@ -23,13 +26,20 @@ work. Reopen retrieves the result. A lost upload response or missing job after a
 service restart can resume from the saved source. Server inference still has
 its 300-second budget and bounded queue/result retention.
 
-Production HTTPS/localhost builds precache the app shell and page chunks for
+Production HTTPS/localhost builds precache the app shell, logo, and page chunks for
 offline reopening after a successful first visit. Vite development/LAN HTTP
 does not provide this production offline cache. The app must already have a
 cached authenticated session and data to reopen its editing pages offline.
 
+The app saves an account-scoped device snapshot in IndexedDB every 24 hours of
+elapsed time, while the app is open or when it next opens. It can run offline.
+The seven most recent snapshots include cached records, drafts, and queued
+submissions. The backup button in the offline or pending-work banner exports
+the latest snapshot. This covers device data. The Supabase database and file
+storage have their own backup lifecycle.
+
 An Android force-stop does not execute JavaScript. Already accepted server work
-can continue; unsent order submissions resume on next open. There is no native
+can continue; unsent order and production-stage submissions resume on next open. There is no native
 WorkManager sending requests while the app is force-stopped. Client/product,
 purchase and profile submissions retain drafts for manual retry; they are not
 silently queued. Manual stock retries retain their exact date/payload/request

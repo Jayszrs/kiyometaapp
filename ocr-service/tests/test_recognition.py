@@ -9,7 +9,7 @@ from fastapi import HTTPException, UploadFile
 from starlette.requests import Request
 
 import main
-from recognition import merge_recognition, orient_page, prepare_photo, rectify_document, recognize_page
+from recognition import merge_recognition, orient_page, prepare_photo, rectify_document, recognize_page, refine_short_japanese
 
 BOX = [[0, 0], [150, 0], [150, 20], [0, 20]]
 
@@ -136,6 +136,22 @@ class RecognitionTests(unittest.TestCase):
 
     def test_missing_japanese_only_name_is_preserved(self):
         self.assertEqual(merge_recognition([],[(BOX,'タンク',.98)])[0][1:],('タンク',.74))
+
+    def test_photo_line_refinement_requires_two_matching_reads(self):
+        class Reader:
+            def __init__(self, text):
+                self.text = text
+
+            def text_rec(self, crops):
+                return [(self.text, .91) for _ in crops], 0
+
+        line = (BOX, 'メツキ処理確認', .74)
+        image = np.full((60, 180, 3), 255, dtype=np.uint8)
+        expected = Reader('メッキ処理確認')
+        changed = refine_short_japanese(image, [line], expected, expected, lambda: None)
+        self.assertEqual(changed[0][1:], ('メッキ処理確認', .74))
+        disagreement = refine_short_japanese(image, [line], expected, Reader('メック処理確認'), lambda: None)
+        self.assertEqual(disagreement, [line])
 
     def test_pdf_limit_reports_error_instead_of_silently_truncating(self):
         with pymupdf.open() as doc:

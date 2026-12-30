@@ -1,5 +1,5 @@
 import { actualBatchMinutes } from "./lib/manufacturingPolicy";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AppShell, PageContainer, StatusBadge, type DeliverySlipMode, type Lang, type OrderRecord, type Page, type Product } from "./App";
 import { useAuth } from "./lib/auth";
 import { useDialog } from "./components/AppDialog";
@@ -7,13 +7,13 @@ import { supabase } from "./lib/supabaseClient";
 import { subscribeRealtime } from "./lib/diagnostics";
 import { useReadRefresh } from "./lib/useReadRefresh";
 import { friendlyNetworkMessage, isConnectivityError } from "./lib/networkStatus";
-import { useDurableState } from "./lib/useDurableState";
+import { readRecovery, writeRecovery } from "./lib/recoveryStorage";
+import { productionDraftSlot, productionNumbers, productionSyncEvent, syncProductionDrafts, type ProductionTaskDraft } from "./lib/productionOutbox";
+import { userError } from "./lib/resultCodes";
 import HelpDialog from "./components/HelpDialog";
 import {
   createManufacturingOperation,
   fetchManufacturingProgress,
-  saveProductionTask,
-  StaleProductionTaskError,
   updateManufacturingOperationCharge,
   updateManufacturingOperationDefaultMinutes,
   updateManufacturingOperationName,
@@ -40,18 +40,6 @@ const STATUS_CLASS: Record<ProductionTaskStatus, string> = {
   issue: "border-red-300 bg-red-100 text-red-900",
 };
 
-interface ProductionTaskDraft {
-  status: ProductionTaskStatus;
-  actualMinutes: string;
-  actualTimeBasis: "per_unit" | "per_batch" | null;
-  processedQuantity: string;
-  completedQuantity: string;
-  baseVersion: number | null;
-  conflict: boolean;
-  readyToSave: boolean;
-  requestId: string;
-}
-
 const draftFromTask = (task?: ProductionTaskProgress): ProductionTaskDraft => ({
   status: task?.status ?? "pending",
   actualMinutes: task?.actualMinutes == null ? "" : String(task.actualMinutes),
@@ -65,35 +53,28 @@ const draftFromTask = (task?: ProductionTaskProgress): ProductionTaskDraft => ({
 });
 
 type ProgressSnapshot = Awaited<ReturnType<typeof fetchManufacturingProgress>>;
-let progressSnapshot: ProgressSnapshot | null = null;
-let progressSnapshotRequest: Promise<ProgressSnapshot> | null = null;
-
-export function preloadProductionProgress(): Promise<ProgressSnapshot> {
-  if (progressSnapshot) return Promise.resolve(progressSnapshot);
-  if (!progressSnapshotRequest) {
-    progressSnapshotRequest = fetchManufacturingProgress().then(data => {
-      progressSnapshot = data;
-      return data;
-    }).finally(() => { progressSnapshotRequest = null; });
-  }
-  return progressSnapshotRequest;
-}
-
 export default function ProgressBoard({ orders, products, onNavigate, lang, setLang, focusOrderId, focusProductId }: Props) {
   const { profile } = useAuth();
   const dialog = useDialog();
   const text = (en: string, ja: string) => lang === "ja" ? ja : en;
-  const [operations, setOperations] = useState<ManufacturingOperation[]>(() => progressSnapshot?.operations ?? []);
-  const [tasks, setTasks] = useState<ProductionTaskProgress[]>(() => progressSnapshot?.tasks ?? []);
-  const [routes, setRoutes] = useState<{ productId: string; operationId: string; standardMinutes: number | null }[]>(() => progressSnapshot?.routes ?? []);
+  const [cachedProgress] = useState(() => readRecovery<ProgressSnapshot>(profile.id, "production-cache"));
+  const [operations, setOperations] = useState<ManufacturingOperation[]>(() => cachedProgress?.operations ?? []);
+  const [tasks, setTasks] = useState<ProductionTaskProgress[]>(() => cachedProgress?.tasks ?? []);
+  const [routes, setRoutes] = useState<{ productId: string; operationId: string; standardMinutes: number | null }[]>(() => cachedProgress?.routes ?? []);
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(() => !progressSnapshot);
-  const [loaded, setLoaded] = useState(() => !!progressSnapshot);
+  const [loading, setLoading] = useState(() => !cachedProgress);
+  const [loaded, setLoaded] = useState(() => !!cachedProgress);
   const [search, setSearch] = useState("");
   const [orderStatus, setOrderStatus] = useState("all");
   const [saving, setSaving] = useState<Set<string>>(new Set());
-  const [taskDrafts, setTaskDrafts] = useDurableState<Record<string, ProductionTaskDraft>>("production-task-drafts", {});
-  const [retryPulse, setRetryPulse] = useState(0);
+  const [taskDrafts, setDraftState] = useState(() => readRecovery<Record<string, ProductionTaskDraft>>(profile.id, productionDraftSlot) ?? {});
+  const setTaskDrafts = (update: (previous: Record<string, ProductionTaskDraft>) => Record<string, ProductionTaskDraft>) => {
+    const next = update(readRecovery<Record<string, ProductionTaskDraft>>(profile.id, productionDraftSlot) ?? {});
+    try { writeRecovery(profile.id, productionDraftSlot, next); } catch (failure) { setError(userError(failure, lang)); return false; }
+    setDraftState(next);
+    window.dispatchEvent(new CustomEvent(productionSyncEvent, { detail: { owner: profile.id } }));
+    return true;
+  };
   const [newName, setNewName] = useState("");
   const [newNameJa, setNewNameJa] = useState("");
   const [newMinutes, setNewMinutes] = useState("");
@@ -101,7 +82,6 @@ export default function ProgressBoard({ orders, products, onNavigate, lang, setL
   const [page, setPage] = useState(0);
   const [focusOrder, setFocusOrder] = useState(focusOrderId ?? "");
   const [catalogExpanded, setCatalogExpanded] = useState(false);
-  const pendingWrites = useRef(new Set<string>());
 
   const scopedOrderIds = useMemo(() => orders.map(order => order.id), [orders]);
   const scopedProductIds = useMemo(() => {
@@ -115,7 +95,7 @@ export default function ProgressBoard({ orders, products, onNavigate, lang, setL
   }, [orders, products]);
   const load = useReadRefresh(
     signal => fetchManufacturingProgress(signal, { orderIds: scopedOrderIds, productIds: scopedProductIds }),
-    data => { progressSnapshot = data; setOperations(data.operations); setTasks(data.tasks); setRoutes(data.routes); setError(""); setLoaded(true); },
+    data => { try { writeRecovery(profile.id, "production-cache", data); } catch { /* local storage notice */ } setOperations(data.operations); setTasks(data.tasks); setRoutes(data.routes); setError(""); setLoaded(true); },
     failure => setError(isConnectivityError(failure) ? "" : friendlyNetworkMessage(failure, lang)),
     setLoading,
   );
@@ -241,83 +221,53 @@ export default function ProgressBoard({ orders, products, onNavigate, lang, setL
   useEffect(() => setPage(0), [search, orderStatus]);
   useEffect(() => setPage(current => Math.min(current, pageCount - 1)), [pageCount]);
 
-  const persistTaskDraft = async (orderId: string, operationId: string, draft: ProductionTaskDraft, existing = taskByKey.get(`${orderId}\u0000${operationId}`)) => {
-    const key = `${orderId}\u0000${operationId}`;
-    const submittedDraft = { ...draft, readyToSave: true, requestId: draft.requestId || crypto.randomUUID() };
-    setTaskDrafts(previous => ({ ...previous, [key]: submittedDraft }));
-    const actualMinutes = submittedDraft.actualMinutes.trim() === "" ? null : Number(submittedDraft.actualMinutes);
-    const processedQuantity = submittedDraft.processedQuantity.trim() === "" ? null : Number(submittedDraft.processedQuantity);
-    const completedQuantity = submittedDraft.completedQuantity.trim() === "" ? null : Number(submittedDraft.completedQuantity);
-    const changed = submittedDraft.status !== (existing?.status ?? "pending")
-      || submittedDraft.actualMinutes !== (existing?.actualMinutes == null ? "" : String(existing.actualMinutes))
-      || submittedDraft.processedQuantity !== (existing?.processedQuantity == null ? "" : String(existing.processedQuantity))
-      || submittedDraft.completedQuantity !== (existing?.completedQuantity == null ? "" : String(existing.completedQuantity));
-    if (!changed) {
-      setTaskDrafts(previous => { const next = { ...previous }; delete next[key]; return next; });
-      return;
-    }
+  const persistTaskDraft = async (orderId: string, operationId: string, draft: ProductionTaskDraft, existing = taskByKey.get(orderId + "\u0000" + operationId)) => {
+    const key = orderId + "\u0000" + operationId;
+    const { actualMinutes, processedQuantity, completedQuantity } = productionNumbers(draft);
     if ([actualMinutes, processedQuantity, completedQuantity].some(value => value !== null && (!Number.isFinite(value) || value < 0))) {
       setError(text("Enter nonnegative numbers for time and quantities.", "時間と数量は0以上の数値で入力してください。")); return;
     }
     if (processedQuantity !== null && completedQuantity !== null && completedQuantity > processedQuantity) {
       setError(text("Completed quantity cannot exceed processed quantity.", "完了数量は処理数量を超えられません。")); return;
     }
+    const changed = draft.status !== (existing?.status ?? "pending") || actualMinutes !== (existing?.actualMinutes ?? null)
+      || processedQuantity !== (existing?.processedQuantity ?? null) || completedQuantity !== (existing?.completedQuantity ?? null)
+      || (draft.actualTimeBasis ?? "per_unit") !== (existing?.actualTimeBasis ?? "per_unit");
+    if (!changed && !taskDrafts[key]?.readyToSave) {
+      setTaskDrafts(previous => { const next = { ...previous }; delete next[key]; return next; });
+      return;
+    }
+    const submittedDraft = { ...draft, readyToSave: true, requestId: draft.requestId || crypto.randomUUID(),
+      existingId: existing?.id, completedAt: existing?.completedAt ?? null, errorCode: undefined,
+      waitReason: navigator.onLine ? undefined : "offline" as const,
+      orderNumber: orders.find(order => order.id === orderId)?.orderNumber,
+      operationName: operations.find(operation => operation.id === operationId)?.operationName };
+    if (!setTaskDrafts(previous => ({ ...previous, [key]: submittedDraft }))) return;
     if (!navigator.onLine) {
-      setError(text("Offline. This edit is saved on this tablet and will sync when you reconnect.", "オフラインです。この変更は端末に保存され、再接続後に同期します。")); return;
+      setError(text("Offline. This edit is saved on this device and will sync when you reconnect.", "オフラインです。この変更は端末に保存され、再接続後に同期します。"));
+      return;
     }
-    if (pendingWrites.current.has(key)) return;
-    pendingWrites.current.add(key);
-    setSaving(previous => new Set(previous).add(key));
     setError("");
-    try {
-      const saved = await saveProductionTask({
-        existingId: draft.baseVersion == null ? undefined : existing?.id,
-        completedAt: existing?.completedAt,
-        expectedVersion: submittedDraft.baseVersion ?? undefined,
-        requestId: submittedDraft.requestId,
-        orderId,
-        operationId,
-        status: submittedDraft.status,
-        actualMinutes,
-        actualTimeBasis: submittedDraft.actualTimeBasis ?? "per_unit",
-        processedQuantity,
-        completedQuantity,
-        operatorId: profile.id,
-      });
-      setTasks(previous => [...previous.filter(task => !(task.orderId === orderId && task.operationId === operationId)), saved]);
-      setTaskDrafts(previous => {
-        if (JSON.stringify(previous[key]) !== JSON.stringify(submittedDraft)) return previous;
-        const next = { ...previous }; delete next[key]; return next;
-      });
-    } catch (failure) {
-      if (failure instanceof StaleProductionTaskError) {
-        if (failure.latest) setTasks(previous => [...previous.filter(task => !(task.orderId === orderId && task.operationId === operationId)), failure.latest!]);
-        setTaskDrafts(previous => ({ ...previous, [key]: { ...submittedDraft, conflict: true, baseVersion: failure.latest?.version ?? null } }));
-      }
-      setError(friendlyNetworkMessage(failure, lang));
-    } finally {
-      pendingWrites.current.delete(key);
-      setSaving(previous => { const next = new Set(previous); next.delete(key); return next; });
-    }
+    setSaving(previous => new Set(previous).add(key));
+    try { await syncProductionDrafts(profile.id); }
+    catch (failure) { setError(friendlyNetworkMessage(failure, lang)); }
+    finally { setSaving(previous => { const next = new Set(previous); next.delete(key); return next; }); }
   };
 
   useEffect(() => {
-    const retry = () => setRetryPulse(value => value + 1);
-    window.addEventListener("online", retry);
-    window.addEventListener("focus", retry);
-    return () => { window.removeEventListener("online", retry); window.removeEventListener("focus", retry); };
-  }, []);
-
-  useEffect(() => {
-    if (!loaded || !navigator.onLine) return;
-    for (const [key, draft] of Object.entries(taskDrafts)) {
-      if (draft.conflict || !draft.readyToSave || pendingWrites.current.has(key)) continue;
-      const [orderId, operationId] = key.split("\u0000");
-      if (orderId && operationId) void persistTaskDraft(orderId, operationId, draft, taskByKey.get(key));
-    }
-  // Retry only on app load, focus, or reconnection. A failed request stays queued without a tight retry loop.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loaded, retryPulse]);
+    const update = (event: Event) => {
+      const detail = (event as CustomEvent<{ owner: string; task?: ProductionTaskProgress }>).detail;
+      if (detail.owner !== profile.id) return;
+      setDraftState(readRecovery(profile.id, productionDraftSlot) ?? {});
+      const task = detail.task;
+      if (task) {
+        setTasks(previous => [...previous.filter(row => row.orderId !== task.orderId || row.operationId !== task.operationId), task]);
+        setError("");
+      }
+    };
+    window.addEventListener(productionSyncEvent, update);
+    return () => window.removeEventListener(productionSyncEvent, update);
+  }, [profile.id]);
 
   const addOperation = async () => {
     if (!newName.trim() || newName.trim().toLocaleLowerCase() === "full machining" || newNameJa.trim() === "全加工") {
@@ -401,7 +351,7 @@ export default function ProgressBoard({ orders, products, onNavigate, lang, setL
         <PageContainer className="space-y-4">
           <section className="rounded-sm border border-slate-200 bg-white p-4">
               {(focusOrder || focusProductId) && <div className="mb-3 flex items-center justify-between rounded bg-sky-50 px-3 py-2 text-sm text-sky-900"><span>{text("Showing matching production orders", "該当する製造受注を表示しています")}</span><button type="button" onClick={() => { setFocusOrder(""); setSearch(""); onNavigate("production-progress"); }} className="font-700 underline">{text("Show all orders", "すべての受注を表示")}</button></div>}
-            {Object.keys(taskDrafts).length > 0 && <div role="status" className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900"><span>{text(`${Object.keys(taskDrafts).length} progress edits are saved on this tablet.`, `進捗の未同期変更 ${Object.keys(taskDrafts).length} 件を端末に保存しています。`)}</span><button type="button" onClick={() => setRetryPulse(value => value + 1)} disabled={!navigator.onLine || Object.values(taskDrafts).every(draft => draft.conflict || !draft.readyToSave)} className="font-700 underline disabled:opacity-50">{text("Sync saved edits", "保存済み変更を同期")}</button></div>}
+            {Object.keys(taskDrafts).length > 0 && <div role="status" className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900"><span>{text(`${Object.keys(taskDrafts).length} progress edits are saved on this tablet.`, `進捗の未同期変更 ${Object.keys(taskDrafts).length} 件を端末に保存しています。`)}</span><button type="button" onClick={() => void syncProductionDrafts(profile.id).catch(failure => setError(friendlyNetworkMessage(failure, lang)))} disabled={!navigator.onLine || Object.values(taskDrafts).every(draft => draft.conflict || !draft.readyToSave)} className="font-700 underline disabled:opacity-50">{text("Sync saved edits", "保存済み変更を同期")}</button></div>}
             <div className="flex flex-col gap-3 xl:flex-row xl:items-end xl:justify-between">
               <div>
                 <h1 className="text-xl font-700 text-[#1a3458]">{text("Production Stage Progress", "製作工程進捗")}</h1>
@@ -496,7 +446,8 @@ export default function ProgressBoard({ orders, products, onNavigate, lang, setL
                         };
                         return <td key={operation.id} className={`border-r border-slate-200 p-2 align-top ${STATUS_CLASS[status]}`}>
                           <p className="mb-2 text-xs text-slate-700">{standardMinutes == null ? text("Standard time not set", "標準時間未設定") : `${standardMinutes} ${text("min/unit", "分/個")} × ${order.quantity} = ${standardMinutes * order.quantity} ${text("min planned", "分（計画）")}`}</p>
-                          {draft?.conflict && <div className="mb-2 rounded border border-red-200 bg-red-50 p-2 text-xs text-red-800"><p>{text("Another tablet saved this stage first. Review the latest value before applying your edit.", "別の端末で先に保存されました。最新の値を確認してから変更を適用してください。")}</p><div className="mt-2 flex flex-wrap gap-2"><button type="button" disabled={!task} onClick={() => void persistTaskDraft(order.id, operation.id, { ...draft, baseVersion: task?.version ?? null, conflict: false, readyToSave: true }, task)} className="font-700 underline disabled:opacity-50">{text("Apply my edit", "自分の変更を適用")}</button><button type="button" onClick={() => setTaskDrafts(previous => { const next = { ...previous }; delete next[key]; return next; })} className="font-700 underline">{text("Use latest value", "最新の値を使う")}</button></div></div>}
+                          {draft?.errorCode && <p role="status" className="mb-2 text-xs text-red-800">{userError(draft.errorCode, lang)}</p>}
+                          {draft?.conflict && <div className="mb-2 rounded border border-red-200 bg-red-50 p-2 text-xs text-red-800"><p>{text("Another tablet saved this stage first. Review the latest value before applying your edit.", "別の端末で先に保存されました。最新の値を確認してから変更を適用してください。")}</p><div className="mt-2 flex flex-wrap gap-2"><button type="button" disabled={!task} onClick={() => void persistTaskDraft(order.id, operation.id, { ...draft, baseVersion: task?.version ?? null, conflict: false, readyToSave: true, requestId: "" }, task)} className="font-700 underline disabled:opacity-50">{text("Apply my edit", "自分の変更を適用")}</button><button type="button" onClick={() => setTaskDrafts(previous => { const next = { ...previous }; delete next[key]; return next; })} className="font-700 underline">{text("Use latest value", "最新の値を使う")}</button></div></div>}
                           <select aria-label={`${operation.operationName} status for ${order.orderNumber}`} disabled={saving.has(key) || draft?.conflict} value={status} onChange={event => void persistTaskDraft(order.id, operation.id, { ...(draft ?? draftFromTask(task)), status: event.target.value as ProductionTaskStatus, requestId: "", readyToSave: true }, task)} className="w-full rounded border border-black/10 bg-white/70 px-2 py-2 font-700 disabled:opacity-50">
                             {STATUS_ORDER.map(value => <option key={value} value={value}>{text(({ pending: "Not started", in_progress: "In progress", completed: "Completed", issue: "Issue" } as const)[value], ({ pending: "未着手", in_progress: "作業中", completed: "完了", issue: "問題" } as const)[value])}</option>)}
                           </select>

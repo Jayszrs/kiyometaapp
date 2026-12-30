@@ -197,6 +197,47 @@ def merge_recognition(multilingual, japanese):
     return output
 
 
+def refine_short_japanese(image, lines, multilingual, japanese, check):
+    """Retry weak kana with the full line edge and visible diacritic pixels."""
+    selected = []
+    crops = []
+    height, width = image.shape[:2]
+    for i, (box, text, score) in enumerate(lines):
+        if not (0.45 <= score <= 0.80 and 5 <= len(text) <= 22
+                and re.search(r"[\u3040-\u30ff]", text) and not re.search(r"\d", text)
+                and not label_strength(text)):
+            continue
+        x0, y0 = np.floor(np.min(box, axis=0)).astype(int)
+        x1, y1 = np.ceil(np.max(box, axis=0)).astype(int)
+        pad = max(2, round((y1 - y0) * 0.1))
+        crop = image[max(0, y0-pad):min(height, y1+pad), max(0, x0-pad):min(width, x1+pad)]
+        if crop.size == 0:
+            continue
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        crops.append(cv2.cvtColor(binary, cv2.COLOR_GRAY2BGR))
+        selected.append(i)
+        if len(selected) == 4:
+            break
+    if not selected:
+        return lines
+    check()
+    first, _ = multilingual.text_rec(crops)
+    check()
+    second, _ = japanese.text_rec(crops)
+    for index, (primary, primary_score), (other, other_score) in zip(selected, first, second):
+        box, text, _ = lines[index]
+        original = re.sub(r"\s", "", unicodedata.normalize("NFKC", text))
+        candidate = re.sub(r"\s", "", unicodedata.normalize("NFKC", primary))
+        corroboration = re.sub(r"\s", "", unicodedata.normalize("NFKC", other))
+        if (candidate == corroboration and candidate != original and min(primary_score, other_score) >= 0.84
+                and abs(len(candidate) - len(original)) <= 2 and candidate[-4:] == original[-4:]
+                and re.fullmatch(r"[\u3040-\u30ff\u3400-\u9fff]+", candidate)):
+            # Two reads from the same photo remain uncertain. Keep review on.
+            lines[index] = (box, primary, 0.74)
+    return lines
+
+
 def recognize_page(img: np.ndarray, engine, japanese_engine, preview_engine, photo=False, check=lambda: None):
     if photo:
         img = rectify_document(img)
@@ -253,4 +294,7 @@ def recognize_page(img: np.ndarray, engine, japanese_engine, preview_engine, pho
         "recognition %.3fs: detection/classification %.3fs, multilingual %.3fs, Japanese %.3fs, %d boxes",
         time.monotonic()-started,detection_done-started,multilingual_done-detection_done,
         time.monotonic()-multilingual_done,len(boxes))
-    return merge_recognition(result,japanese), rotation
+    merged = merge_recognition(result, japanese)
+    if photo:
+        merged = refine_short_japanese(upright, merged, engine, japanese_engine, check)
+    return merged, rotation
