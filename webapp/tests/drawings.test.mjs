@@ -69,3 +69,52 @@ test('the mime type is carried through for the upload path', () => {
   // A malformed data URI must not be mistaken for something already stored.
   assert.deepEqual(planDrawingSlots(['data:'], ['']), [{ kind: 'upload', mime: 'image/png' }]);
 });
+
+async function saveDrawingWithLostResponse(committed) {
+  let written;
+  const networkError = { code: '', message: 'TypeError: Failed to fetch' };
+  const row = {
+    id: 'p1', client_name: 'Client', product_name: 'Panel', product_number: 'P-1',
+    internal_company_name: '', unit_price: 100, tasks: [], drawings: [], version: 1,
+  };
+  const buildQuery = () => ({
+    update(record) { written = { ...row, ...record }; return this; },
+    select() { return this; },
+    eq() { return this; },
+    async maybeSingle() {
+      return { data: null, error: networkError };
+    },
+  });
+  const saveSource = source.slice(source.indexOf('export async function upsertProduct('), source.indexOf('export async function deleteProduct('));
+  const fromRow = source.slice(source.indexOf('function productFromRow('), source.indexOf('// Same shape for the list projection'));
+  const toRow = source.slice(source.indexOf('function productToRow('), source.indexOf('function orderFromRow('));
+  const { outputText: saveCode } = ts.transpileModule(`${fromRow}\n${toRow}\n${saveSource}`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 },
+  });
+  const loadSave = new Function('supabase', 'startProcess', 'traceQuery', 'persistDrawings', 'fetchProduct', 'isConnectivityError', 'AppError', `${saveCode.replaceAll('export ', '')}\nreturn { upsertProduct, productFromRow };`);
+  const { upsertProduct, productFromRow } = loadSave(
+    { from: buildQuery }, () => 'test', query => query,
+    async () => [{ path: 'p1/new.png' }],
+    async () => {
+      if (committed === undefined) throw networkError;
+      return productFromRow(committed ? written : row);
+    },
+    error => error === networkError,
+    Error,
+  );
+  return upsertProduct({ ...productFromRow(row), drawings: [PNG] });
+}
+
+test('a lost response after committing a drawing does not report a failed save', async () => {
+  const saved = await saveDrawingWithLostResponse(true);
+  assert.deepEqual(saved.drawingPaths, ['p1/new.png']);
+  assert.equal(saved.version, 2);
+});
+
+test('a lost save response still surfaces an error if the drawing was not committed', async () => {
+  await assert.rejects(saveDrawingWithLostResponse(false), { message: 'TypeError: Failed to fetch' });
+});
+
+test('a lost save response reports an unknown outcome if readback also fails', async () => {
+  await assert.rejects(saveDrawingWithLostResponse(undefined), { message: 'TXN-001' });
+});

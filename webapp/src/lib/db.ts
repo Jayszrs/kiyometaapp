@@ -1,5 +1,8 @@
 import { supabase } from "./supabaseClient";
 import { processHeaders, startProcess, traceQuery } from "./diagnostics";
+import { isConnectivityError } from "./networkStatus";
+import { AppError } from "./resultCodes";
+import { genUUID } from "./uuid";
 import type { Client, Product, ProductTask, OrderRecord } from "../App";
 
 // DB columns are snake_case; the UI types are camelCase. This module is the
@@ -446,7 +449,7 @@ async function persistDrawings(productId: string, drawings: string[], existingPa
       continue;
     }
     const d = drawings[i];
-    const path = `${productId}/${Date.now()}-${i}.${drawingExtension(step.mime)}`;
+    const path = `${productId}/${genUUID()}-${i}.${drawingExtension(step.mime)}`;
     pending.push(
       (async () => {
         const { error } = await supabase.storage
@@ -480,37 +483,39 @@ function dataUriToBytes(dataUri: string): Uint8Array {
 const SIGNED_URL_TTL_SECONDS = 3600;
 
 export async function signProductDrawings(paths: string[]): Promise<string[]> {
-  const wanted = paths.map((p, i) => ({ p, i })).filter(x => x.p);
+  const wanted = [...new Set(paths.filter(Boolean))];
   if (wanted.length === 0) return paths.map(() => "");
 
   const { data, error } = await supabase.storage
     .from("product-drawings")
-    .createSignedUrls(wanted.map(x => x.p), SIGNED_URL_TTL_SECONDS);
+    .createSignedUrls(wanted, SIGNED_URL_TTL_SECONDS);
   if (error) throw error;
 
-  const out = paths.map(() => "");
-  const byPath = new Map<string, number>(wanted.map(x => [x.p, x.i]));
-  for (const signed of data ?? []) {
-    if (!signed.path) continue;
-    const index = byPath.get(signed.path);
-    if (index !== undefined && signed.signedUrl) out[index] = signed.signedUrl;
-  }
-  return out;
+  const byPath = new Map(data?.map(signed => [signed.path, signed.signedUrl]));
+  return paths.map(path => byPath.get(path) ?? "");
 }
 
 export async function upsertProduct(p: Product): Promise<Product> {
   const processId = startProcess("product.save");
   const drawingRefs = await persistDrawings(p.id, p.drawings, p.drawingPaths, processId);
-  if (p.version == null) {
-    const { data, error } = await traceQuery(supabase.from("products")
-      .insert({ id: p.id, ...productToRow(p, drawingRefs), version: 1 }).select().single(), processId, "product.save");
-    if (error) throw error;
-    return productFromRow(data as ProductRow);
+  const version = (p.version ?? 0) + 1;
+  const values = { ...productToRow(p, drawingRefs), version };
+  const table = supabase.from("products");
+  const write = p.version == null
+    ? table.insert({ id: p.id, ...values }).select().single()
+    : table.update(values).eq("id", p.id).eq("version", p.version).select().maybeSingle();
+  const { data, error, status } = await traceQuery(write, processId, "product.save");
+  if (error) {
+    // A dropped response can follow a committed row. The newly generated
+    // object key identifies this write without replaying the upload or update.
+    if ((isConnectivityError(error) || status === 502 || status === 503 || status === 504) &&
+      p.drawings.some(src => src.startsWith("data:"))) {
+      const committed = await fetchProduct(p.id).catch(() => { throw new AppError("TXN-001"); });
+      if (committed?.version === version && committed.drawingPaths.length === drawingRefs.length &&
+        drawingRefs.every(({ path }, index) => committed.drawingPaths[index] === path)) return committed;
+    }
+    throw error;
   }
-  const { data, error } = await traceQuery(supabase.from("products")
-    .update({ ...productToRow(p, drawingRefs), version: p.version + 1 })
-    .eq("id", p.id).eq("version", p.version).select().maybeSingle(), processId, "product.save");
-  if (error) throw error;
   if (data) return productFromRow(data as ProductRow);
   const latest = await traceQuery(supabase.from("products").select("*").eq("id", p.id).maybeSingle(), processId, "product.save");
   if (latest.error) throw latest.error;

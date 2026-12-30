@@ -48,10 +48,13 @@ export function saveFileNative(
 
 export function printNative(html: string, jobName: string): boolean {
   if (!hasNativeBridge()) return false;
+  // Provide a page margin for installed wrappers whose print adapter may
+  // supply a zero margin. The current adapter also sets native minimum margins.
+  const printHtml = html.replace(/<\/head>/i, "<style>@page { margin: 10mm; }</style></head>");
   window.KiyometaAndroid!.postMessage(
     JSON.stringify({
       action: "print",
-      html,
+      html: printHtml,
       jobName,
       baseUrl: window.location.origin + "/",
     }),

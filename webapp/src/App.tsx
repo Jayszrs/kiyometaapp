@@ -20,12 +20,14 @@ import { Icon } from "./components/Icon";
 import { PageLoading } from "./components/LoadingDialog";
 import ModuleErrorBoundary from "./components/ModuleErrorBoundary";
 import { ResizeHandle, useResizablePanel } from "./components/ResizablePanel";
+import SuggestionPopover from "./components/SuggestionPopover";
+import DrawingPreview from "./components/DrawingPreview";
 import { supabase } from "./lib/supabaseClient";
 import { subscribeRealtime } from "./lib/diagnostics";
 import { useLoadingScope } from "./lib/loading";
 import { useBillingAction, isAndroidWebView, printBillingDocument } from "./lib/billingActions";
 import { NETWORK_RESTORED_EVENT, NETWORK_STATUS_EVENT, friendlyNetworkMessage, isConnectivityError, reportConnectivityError, reportConnectivityRestored } from "./lib/networkStatus";
-import { userError } from "./lib/resultCodes";
+import { AppError, userError } from "./lib/resultCodes";
 import { hasNativeBridge, printNative, saveFileNative } from "./lib/nativeBridge";
 import {
   deleteBomItem,
@@ -593,7 +595,7 @@ function AppShell({ children, onNavigate, showBack = false, backTarget = "home" 
   const { profile } = useAuth();
   const goBack = useContext(BackNavContext);
   return (
-    <div className="flex flex-col h-full bg-[#f5f6f8]" style={{ fontFamily: "'Work Sans', system-ui, sans-serif" }}>
+    <div className={`flex flex-col h-full bg-[#f5f6f8] ${noPrint ? "print-document-shell" : ""}`} style={{ fontFamily: "'Work Sans', system-ui, sans-serif" }}>
       <NavDrawer open={menuOpen} onClose={() => setMenuOpen(false)} onNavigate={onNavigate} lang={lang} activePage={activePage} />
       <header className={`app-header flex items-center gap-1 px-3 py-2 sm:px-4 bg-[#1a3458] text-white shrink-0 ${noPrint ? "print:hidden" : ""}`}>
         {/* The hamburger used to be swapped out for the back arrow, so entering
@@ -1433,6 +1435,7 @@ const LABELS = {
   addImage:           { ja: "クリックして画像を追加", en: "Tap or click to add an image" },
   addDrawingSlots:    { ja: "画像スロットを追加",  en: "Add more drawing slots" },
   drawingSignFailed:  { ja: "保存済みの画像を読み込めませんでした。触及していない他の項目は保存できます。この製品を開き直すと再試行します。", en: "Stored images could not be loaded. Other untouched fields can still be saved; reopening this product will retry." },
+  drawingLoading:     { ja: "画像を読み込み中…", en: "Loading image…" },
   drawingUnavailable: { ja: "画像を表示できません", en: "Image unavailable" },
   totalRequiredTime:  { ja: "総必要時間",          en: "Total required time" },
   autoCalculated:     { ja: "自動計算",            en: "Auto-calculated" },
@@ -1585,6 +1588,8 @@ function OrderEntryPage({ orders, setOrders, clients, products, scanRouting, set
   const [isNew, setIsNew] = useDurableState("entry-new", true);
   const [errors, setErrors] = useState<FormErrors>({});
   const [suggestionField, setSuggestionField] = useState<"client" | "product" | null>(null);
+  const clientInput = useRef<HTMLInputElement>(null);
+  const productInput = useRef<HTMLInputElement>(null);
   const [clientSuggestions, setClientSuggestions] = useState<Client[]>([]);
   const [productSuggestions, setProductSuggestions] = useState<Product[]>([]);
   const [searchText, setSearchText] = useState("");
@@ -1692,6 +1697,26 @@ function OrderEntryPage({ orders, setOrders, clients, products, scanRouting, set
     if (start < 0 || !needle) return <>{value}</>;
     return <>{value.slice(0, start)}<strong className="font-800 text-[#1a3458]">{value.slice(start, start + needle.length)}</strong>{value.slice(start + needle.length)}</>;
   };
+
+  const suggestionEvents = (input: HTMLInputElement | null) => ({
+    onBlur: (event: React.FocusEvent) => {
+      const list = document.getElementById(`${input?.id}-suggestions`);
+      if (!event.currentTarget.contains(event.relatedTarget) && !list?.contains(event.relatedTarget)) setSuggestionField(null);
+    },
+    onKeyDown: (event: React.KeyboardEvent) => {
+      if (event.key === "Escape" && suggestionField) {
+        if (event.target !== input) input?.focus();
+        setSuggestionField(null);
+      }
+      if (event.key === "ArrowDown" && event.target === input) {
+        const first = document.getElementById(`${input?.id}-suggestions`)?.querySelector("button");
+        if (first) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    },
+  });
 
   const handleNew = () => { const blank = blankForm(); formBaselineRef.current = JSON.stringify(blank); setForm(blank); setIsNew(true); setSelectedId(""); setErrors({}); };
 
@@ -1945,12 +1970,12 @@ function OrderEntryPage({ orders, setOrders, clients, products, scanRouting, set
                 {errors.deliveryDate && <p className="text-xs text-red-600 mt-0.5">{errors.deliveryDate}</p>}
               </div>
               <div>
-                <label className="block text-sm font-700 text-slate-600 mb-1">{L("client")}</label>
-                <div className="relative">
-                  <input value={form.client} onFocus={() => setSuggestionField("client")} onChange={e => { sf("client")(e.target.value); setSuggestionField("client"); }} placeholder={L("selectPlaceholder")} className={inputCls(!!errors.client) + " pr-3"} autoComplete="off" />
-                  {suggestionField === "client" && clientSuggestions.length > 0 && <div className="suggestion-popover absolute left-0 right-0 top-full z-30 mt-1 overflow-hidden rounded-sm border border-slate-200 bg-white shadow-lg">
+                <label htmlFor="order-client" className="block text-sm font-700 text-slate-600 mb-1">{L("client")}</label>
+                <div className="relative" {...suggestionEvents(clientInput.current)}>
+                  <input id="order-client" ref={clientInput} value={form.client} onFocus={() => setSuggestionField("client")} onChange={e => { sf("client")(e.target.value); setSuggestionField("client"); }} placeholder={L("selectPlaceholder")} className={inputCls(!!errors.client) + " pr-3"} autoComplete="off" />
+                  {suggestionField === "client" && clientSuggestions.length > 0 && <SuggestionPopover anchor={clientInput.current}>
                     {clientSuggestions.map(client => <button type="button" key={client.id} onMouseDown={event => event.preventDefault()} onClick={() => { sf("client")(client.name); setSuggestionField(null); }} className="suggestion-item block w-full px-3 py-2 text-left text-sm text-slate-700 hover:bg-blue-50">{suggestionParts(client.name, form.client)}</button>)}
-                  </div>}
+                  </SuggestionPopover>}
                 </div>
                 {errors.client && <p className="text-xs text-red-600 mt-0.5">{errors.client}</p>}
               </div>
@@ -1969,12 +1994,12 @@ function OrderEntryPage({ orders, setOrders, clients, products, scanRouting, set
             {/* Row 2: Product + Product Number + Quantity + Amount */}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-[1.2fr_1fr_1fr_1.2fr]">
               <div>
-                <label className="block text-sm font-700 text-slate-600 mb-1">{L("productName")}</label>
-                <div className="relative">
-                  <input value={form.productName} onFocus={() => setSuggestionField("product")} onChange={e => { setForm(prev => ({ ...prev, productName: e.target.value })); setErrors(prev => ({ ...prev, productName: "" })); setSuggestionField("product"); }} placeholder={L("selectPlaceholder")} className={inputCls(!!errors.productName) + " pr-3"} autoComplete="off" />
-                  {suggestionField === "product" && productSuggestions.length > 0 && <div className="suggestion-popover absolute left-0 right-0 top-full z-30 mt-1 overflow-hidden rounded-sm border border-slate-200 bg-white shadow-lg">
+                <label htmlFor="order-product" className="block text-sm font-700 text-slate-600 mb-1">{L("productName")}</label>
+                <div className="relative" {...suggestionEvents(productInput.current)}>
+                  <input id="order-product" ref={productInput} value={form.productName} onFocus={() => setSuggestionField("product")} onChange={e => { setForm(prev => ({ ...prev, productName: e.target.value })); setErrors(prev => ({ ...prev, productName: "" })); setSuggestionField("product"); }} placeholder={L("selectPlaceholder")} className={inputCls(!!errors.productName) + " pr-3"} autoComplete="off" />
+                  {suggestionField === "product" && productSuggestions.length > 0 && <SuggestionPopover anchor={productInput.current}>
                     {productSuggestions.map(product => <button type="button" key={product.id} onMouseDown={event => event.preventDefault()} onClick={() => { setProductByName(product.productName); setSuggestionField(null); }} className="suggestion-item block w-full px-3 py-2 text-left text-sm text-slate-700 hover:bg-blue-50"><span className="block">{suggestionParts(product.productName, form.productName)}</span><span className="font-mono text-xs text-slate-400">{product.productNumber}</span></button>)}
-                  </div>}
+                  </SuggestionPopover>}
                 </div>
                 {errors.productName && <p className="text-xs text-red-600 mt-0.5">{errors.productName}</p>}
               </div>
@@ -2225,7 +2250,7 @@ function SearchBillingPage({ orders: _orders, setOrders, clients, products, onNa
   const panelDirty = selectedId !== null && JSON.stringify(panelForm) !== panelBaselineRef.current;
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
   const filterPanel = useResizablePanel({ initial: 224, min: 150, max: 420, storageKey: "kiyometa.search.filter" });
-  const detailPanel = useResizablePanel({ initial: 320, min: 220, max: 560, storageKey: "kiyometa.search.detail" });
+  const detailPanel = useResizablePanel({ initial: 320, min: 220, max: 560, storageKey: "kiyometa.search.detail", edge: "left" });
 
   // The billing and delivery documents are driven by this selection. It lives
   // here rather than in the print pages so the documents reflect what the
@@ -3212,7 +3237,11 @@ function ProductMasterPage({ products, setProducts, clients, scanRouting, setSca
   const [search, setSearch] = useState("");
   const [listPage, setListPage] = useState(0);
   const [productPage, setProductPage] = useState({ rows: products, total: products.length });
-  const [drawingIndex, setDrawingIndex] = useState<number | null>(null);
+  const drawingIndex = useRef<number | null>(null);
+  const [readingDrawing, setReadingDrawing] = useState(false);
+  const [loadingProduct, setLoadingProduct] = useState(false);
+  const saveLock = useRef(false);
+  const [savingProduct, setSavingProduct] = useState(false);
   const [focusedRow, setFocusedRow] = useState<number | null>(null);
   const [showCalcInfo, setShowCalcInfo] = useState(false);
   const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([]);
@@ -3229,42 +3258,59 @@ function ProductMasterPage({ products, setProducts, clients, scanRouting, setSca
   // for a product the user has already navigated away from landing on the form
   // they are now looking at.
   const signToken = useRef(0);
-  const [drawingSignError, setDrawingSignError] = useState("");
+  const [drawingSigning, setDrawingSigning] = useState(false);
+  const [drawingSignError, setDrawingSignError] = useState(false);
   const [drawingError, setDrawingError] = useState("");
+  const [savedPreviews, setSavedPreviews] = useState<{ path: string; src: string }[]>([]);
+
+  const loadDrawingUrls = async (product: Product, token: number) => {
+    setDrawingSignError(false);
+    const hasDrawings = product.drawingPaths.some(Boolean);
+    setDrawingSigning(hasDrawings);
+    if (!hasDrawings) return;
+    try {
+      const urls = await signProductDrawings(product.drawingPaths);
+      if (token !== signToken.current) return;
+      setForm(prev => prev.id === product.id ? {
+        ...prev,
+        drawings: prev.drawings.map((src, index) => {
+          const path = product.drawingPaths[index];
+          return path && prev.drawingPaths[index] === path ? urls[index] || src : src;
+        }),
+      } : prev);
+    } catch {
+      if (token === signToken.current) setDrawingSignError(true);
+    } finally {
+      if (token === signToken.current) setDrawingSigning(false);
+    }
+  };
 
   // The product list is loaded without the 54-row task schedule and the drawing
   // keys, so opening a product has to pull the full row before it can be shown.
   // Fetching per selection also keeps the list payload small on the 3s refresh.
   const openProduct = async (p: Product) => {
+    if (saveLock.current) return;
     const token = ++signToken.current;
-    if (isNew) {
-      setForm(p);
-      return;
-    }
-    let full = p;
+    setLoadingProduct(true);
     try {
-      const fetched = await fetchProduct(p.id);
+      const full = await fetchProduct(p.id);
       if (token !== signToken.current) return;
-      if (fetched) full = fetched;
+      if (!full) throw new Error(lang === "ja" ? "製品が見つかりませんでした。" : "This product is no longer available.");
+      setForm(full);
+      setSelectedId(full.id);
+      setIsNew(false);
+      setErrors({});
+      setDirty(false);
+      setDrawingError("");
+      setSavedPreviews([]);
+      void loadDrawingUrls(full, token);
     } catch (err) {
-      if (token !== signToken.current) return;
-      setDrawingSignError(friendlyNetworkMessage(err, lang));
-    }
-    setForm(full);
-    if (!full.drawingPaths.some(Boolean)) return;
-    try {
-      const urls = await signProductDrawings(full.drawingPaths);
-      if (token !== signToken.current) return;
-      // Merged into the live form rather than replacing it, so text typed while
-      // the sign was in flight is not rolled back. The id check makes this a
-      // no-op if the user has since moved to a different product.
-      setForm(prev => prev.id === full.id ? { ...prev, drawings: urls } : prev);
-      setDrawingSignError("");
-    } catch (err) {
-      if (token !== signToken.current) return;
-      // The keys are intact, so the next open retries. Losing the rows here
-      // would be worse than showing an empty slot.
-      setDrawingSignError(friendlyNetworkMessage(err, lang));
+      if (token === signToken.current) {
+        void dialog.alert(friendlyNetworkMessage(err, lang));
+        void loadDrawingUrls(form, token);
+      }
+    } finally {
+      if (token === signToken.current) setLoadingProduct(false);
     }
   };
 
@@ -3272,7 +3318,10 @@ function ProductMasterPage({ products, setProducts, clients, scanRouting, setSca
   // here instead.
   useEffect(() => {
     if (isScanRouted || isNew) return;
-    if (readRecovery<Product>(profile.id, "product-form")) return;
+    if (readRecovery<Product>(profile.id, "product-form")) {
+      void loadDrawingUrls(form, ++signToken.current);
+      return;
+    }
     const initial = products[0];
     if (!initial) return;
     void openProduct(initial);
@@ -3387,18 +3436,26 @@ function ProductMasterPage({ products, setProducts, clients, scanRouting, setSca
   };
 
   const handleNew = () => {
+    ++signToken.current;
+    setDrawingSigning(false);
+    setDrawingSignError(false);
+    setDrawingError("");
+    setSavedPreviews([]);
     setForm({ id: `p${Date.now()}`, clientName: "", productName: "", productNumber: "", internalCompanyName: "", unitPrice: "", tasks: makeTasks(54), drawings: makeDrawings(7), drawingPaths: makeDrawings(7) });
     setIsNew(true); setSelectedId(""); setErrors({}); setDirty(true);
   };
 
   const handleDrawingClick = (i: number) => {
-    setDrawingIndex(i);
+    drawingIndex.current = i;
     fileRef.current?.click();
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file && drawingIndex !== null) {
+    const index = drawingIndex.current;
+    const productId = form.id;
+    drawingIndex.current = null;
+    if (file && index !== null) {
       // Checked before the read, so an oversized or unexpected file never
       // becomes a multi-megabyte data URL in component state. The signed URL
       // for a drawing is served from this project's own storage origin, so an
@@ -3411,20 +3468,24 @@ function ProductMasterPage({ products, setProducts, clients, scanRouting, setSca
         return;
       }
       setDrawingError("");
+      setReadingDrawing(true);
       const reader = new FileReader();
       reader.onload = () => {
         setForm(prev => {
+          if (prev.id !== productId) return prev;
           const drawings = [...prev.drawings];
-          drawings[drawingIndex] = String(reader.result);
+          drawings[index] = String(reader.result);
           // The slot now holds a new file, so the old Storage key is stale and
           // must go: leaving it would make the next save re-point the row at
           // the drawing that was just replaced.
           const drawingPaths = [...prev.drawingPaths];
-          drawingPaths[drawingIndex] = "";
+          drawingPaths[index] = "";
           return { ...prev, drawings, drawingPaths };
         });
         setDirty(true);
       };
+      reader.onerror = () => setDrawingError(lang === "ja" ? "ファイルを読み込めませんでした。" : "The selected file could not be read.");
+      reader.onloadend = () => setReadingDrawing(false);
       reader.readAsDataURL(file);
     }
     e.target.value = "";
@@ -3451,22 +3512,19 @@ function ProductMasterPage({ products, setProducts, clients, scanRouting, setSca
   };
 
   const handleSave = async () => {
-    const cleaned = cleanProduct(form);
-    setForm(cleaned);
-    let validationProducts = products;
+    if (saveLock.current || loadingProduct || readingDrawing) return;
+    saveLock.current = true;
+    setSavingProduct(true);
     try {
-      validationProducts = (await fetchProductsPage({ search: cleaned.productNumber || cleaned.productName, pageSize: 100 })).rows;
-    } catch (error) {
-      dialog.alert(friendlyNetworkMessage(error, lang));
-      return;
-    }
-    const errs = validateProduct(cleaned, validationProducts, isNew, lang);
-    if (Object.keys(errs).length > 0) { setErrors(errs); return; }
-    const record = isNew && !/^[0-9a-f-]{36}$/i.test(cleaned.id) ? { ...cleaned, id: genUUID() } : cleaned;
-    setForm(record);
+      const cleaned = cleanProduct(form);
+      const validationProducts = (await fetchProductsPage({ search: cleaned.productNumber || cleaned.productName, pageSize: 100 })).rows;
+      const errs = validateProduct(cleaned, validationProducts, isNew, lang);
+      if (Object.keys(errs).length > 0) { setErrors(errs); return; }
+      const record = isNew && !/^[0-9a-f-]{36}$/i.test(cleaned.id) ? { ...cleaned, id: genUUID() } : cleaned;
+      setForm(record);
 
-    try {
       const saved = await upsertProduct(record);
+      const token = ++signToken.current;
       setProducts(prev => prev.some(p => p.id === saved.id)
         ? prev.map(p => p.id === saved.id ? saved : p)
         : [...prev, saved]);
@@ -3474,23 +3532,31 @@ function ProductMasterPage({ products, setProducts, clients, scanRouting, setSca
         const exists = previous.rows.some(product => product.id === saved.id);
         return { rows: exists ? previous.rows.map(product => product.id === saved.id ? saved : product) : [saved, ...previous.rows].slice(0, 50), total: previous.total + (exists ? 0 : 1) };
       });
-      // productFromRow comes back with empty display strings because the stored
-      // value is a key, not a URL, so the freshly saved drawings have to be
-      // signed again or the slots would blank out under the user.
-      void openProduct(saved);
+      setSavedPreviews(previous => saved.drawingPaths.map((path, index) => ({
+        path,
+        src: record.drawings[index]?.startsWith("data:") ? record.drawings[index]
+          : previous[index]?.path === path ? previous[index].src : "",
+      })));
+      setForm({
+        ...saved,
+        drawings: saved.drawings.map((src, index) => saved.drawingPaths[index] === record.drawingPaths[index] ? record.drawings[index] || src : src),
+      });
+      void loadDrawingUrls(saved, token);
       setSelectedId(saved.id);
       setIsNew(false);
       setErrors({});
       setDirty(false);
+      if (isScanRouted && sd) {
+        setScanRouting({ stage: "filling", data: sd });
+        onNavigate("order-entry");
+      }
     } catch (err) {
-      dialog.alert(lang === "ja" ? `製品の保存に失敗しました: ${saveErrorMessage(err, lang)}` : `Failed to save product: ${saveErrorMessage(err, lang)}`);
-      return;
-    }
-
-    // Continue scan routing
-    if (isScanRouted && sd) {
-      setScanRouting({ stage: "filling", data: sd });
-      onNavigate("order-entry");
+      const message = err instanceof AppError && err.rc === "TXN-001" ? userError(err, lang)
+        : lang === "ja" ? `製品の保存に失敗しました: ${saveErrorMessage(err, lang)}` : `Failed to save product: ${saveErrorMessage(err, lang)}`;
+      void dialog.alert(message);
+    } finally {
+      saveLock.current = false;
+      setSavingProduct(false);
     }
   };
 
@@ -3515,8 +3581,6 @@ function ProductMasterPage({ products, setProducts, clients, scanRouting, setSca
     setDirty(false);
     if (rest[0]) {
       void openProduct(rest[0]);
-      setSelectedId(rest[0].id);
-      setIsNew(false);
     } else {
       handleNew();
     }
@@ -3540,7 +3604,7 @@ function ProductMasterPage({ products, setProducts, clients, scanRouting, setSca
             {filtered.length === 0 ? (
               <div className="px-4 py-6 text-sm text-slate-400 text-center">{t("noProductsFound", lang)}</div>
             ) : filtered.map(p => (
-              <button key={p.id} onClick={() => { void openProduct(p); setSelectedId(p.id); setIsNew(false); setErrors({}); setDirty(false); }}
+              <button key={p.id} disabled={savingProduct || readingDrawing} onClick={() => void openProduct(p)}
                 className={`w-full text-left px-4 py-3.5 border-b border-slate-100 hover:bg-slate-50 cursor-pointer transition-colors ${selectedId === p.id ? "bg-blue-50 border-l-4 border-l-[#1a3458]" : "border-l-4 border-l-transparent"}`}>
                 <div className="font-600 text-base text-slate-800 truncate">{p.productName}</div>
                 <div className="text-sm text-slate-400 font-mono truncate">{p.productNumber}</div>
@@ -3559,6 +3623,7 @@ function ProductMasterPage({ products, setProducts, clients, scanRouting, setSca
         <ResizeHandle label={t("resizeList", lang)} {...listPanel.handleProps} />
 
         <main className="page-enter responsive-main flex-1 overflow-y-auto p-4 sm:p-5">
+          <fieldset disabled={loadingProduct || savingProduct} className="min-w-0">
           {(Object.entries(errors).some(([k, v]) => v && !k.startsWith("task_")) || taskErrors.length > 0) && (
             <div className="flex items-start gap-3 px-4 py-3 mb-4 bg-red-50 border border-red-200 rounded-sm">
               <Icon name="alert-triangle" size={17} className="text-red-600 mt-0.5 shrink-0" />
@@ -3617,33 +3682,24 @@ function ProductMasterPage({ products, setProducts, clients, scanRouting, setSca
                 </div>
               )}
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                {form.drawings.map((d, i) => (
-                  d ? (
-                    <div key={i} className="relative aspect-video border-2 border-[#1a3458] rounded-sm overflow-hidden group">
-                      <img src={d} alt={`${t("drawingLabel", lang)} ${i + 1}`} className="w-full h-full object-cover" />
-                      <button onClick={() => removeDrawing(i)} title={t("deleteButton", lang)}
-                        className="absolute top-1 right-1 w-6 h-6 rounded-full bg-white/90 text-red-600 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer">
-                        <Icon name="close" size={14} />
-                      </button>
-                    </div>
-                  ) : form.drawingPaths[i] ? (
-                    // Stored but not displayable. Shown apart from an empty slot
-                    // so a failed or still pending sign is never mistaken for a
-                    // drawing that was never there, and so the stored key is not
-                    // quietly overwritten by picking a new file for this slot.
-                    <div key={i} className="aspect-video border-2 border-amber-300 bg-amber-50 rounded-sm flex flex-col items-center justify-center gap-1 px-2 text-center">
-                      <Icon name="image" size={20} className="text-amber-400" />
-                      <span className="text-xs text-amber-700">{t("drawingUnavailable", lang)}</span>
-                    </div>
+                {form.drawings.map((drawing, i) => {
+                  const path = form.drawingPaths[i] ?? "";
+                  const preview = savedPreviews[i];
+                  const src = path && preview?.path === path && preview.src ? preview.src : drawing;
+                  const label = `${t("drawingLabel", lang)} ${i + 1}`;
+                  return src || path ? (
+                    <DrawingPreview key={i} src={src} path={path} signing={drawingSigning} label={label}
+                      loadingLabel={t("drawingLoading", lang)} errorLabel={t("drawingUnavailable", lang)}
+                      removeLabel={t("deleteButton", lang)} onRemove={() => removeDrawing(i)} />
                   ) : (
-                    <button key={i} onClick={() => handleDrawingClick(i)}
+                    <button key={i} type="button" disabled={readingDrawing} onClick={() => handleDrawingClick(i)}
                       className="aspect-video border-2 border-dashed border-slate-300 rounded-sm flex flex-col items-center justify-center gap-1 cursor-pointer hover:border-[#1a3458] hover:bg-[#f5f6f8] transition-colors">
                       <Icon name="image" size={22} className="text-slate-300" />
-                      <span className="text-xs text-slate-400">{t("drawingLabel", lang)} {i + 1}</span>
+                      <span className="text-xs text-slate-400">{label}</span>
                       <span className="text-xs text-slate-400 text-center px-2 leading-snug">{t("addImage", lang)}</span>
                     </button>
-                  )
-                ))}
+                  );
+                })}
               </div>
               <button onClick={addDrawingSlots} className="mt-3 flex items-center gap-1.5 text-sm text-[#0d7377] hover:text-[#1a3458] cursor-pointer transition-colors">
                 <Icon name="plus" size={14} />{t("addDrawingSlots", lang)}
@@ -3804,14 +3860,17 @@ function ProductMasterPage({ products, setProducts, clients, scanRouting, setSca
               </div>
             </div>
           </div>
+          </fieldset>
         </main>
       </PageContainer>
 
       <footer className="grid shrink-0 grid-cols-2 gap-2 bg-[#1a3458] px-3 py-3 min-[390px]:grid-cols-3 sm:flex sm:items-center sm:gap-3 sm:px-5">
-        <Btn variant="ghost" size="lg" onClick={handleNew}><Icon name="plus" size={15} />{t("newButton", lang)}</Btn>
+        <Btn variant="ghost" size="lg" onClick={handleNew} disabled={loadingProduct || savingProduct || readingDrawing}><Icon name="plus" size={15} />{t("newButton", lang)}</Btn>
         <div className="hidden flex-1 sm:block" />
-        <Btn variant="action" size="lg" onClick={handleSave} disabled={!dirty || Object.values(errors).some(v => v)}><Icon name="save" size={15} />{isScanRouted ? t("saveAndContinue", lang) : t("saveButton", lang)}</Btn>
-        <Btn variant="danger" size="lg" className="col-span-2 justify-center min-[390px]:col-span-1" disabled={isNew || !canDelete} title={canDelete ? undefined : deleteHint(lang)} onClick={() => void handleDelete()}>
+        <Btn variant="action" size="lg" onClick={handleSave} disabled={!dirty || loadingProduct || savingProduct || readingDrawing || Object.values(errors).some(v => v)}>
+          <Icon name="save" size={15} />{savingProduct ? (lang === "ja" ? "保存中…" : "Saving…") : isScanRouted ? t("saveAndContinue", lang) : t("saveButton", lang)}
+        </Btn>
+        <Btn variant="danger" size="lg" className="col-span-2 justify-center min-[390px]:col-span-1" disabled={isNew || !canDelete || loadingProduct || savingProduct || readingDrawing} title={canDelete ? undefined : deleteHint(lang)} onClick={() => void handleDelete()}>
           <Icon name="trash" size={15} />{t("deleteButton", lang)}
         </Btn>
       </footer>
@@ -3862,7 +3921,7 @@ function DeliverySlipPage({ mode, orders, clients, products, orderIds, lang, set
 
   return (
     <AppShell onNavigate={onNavigate} title={t("deliverySlipTitle", lang)} activePage="delivery-slip" noPrint showBack backTarget="search-billing" backLabel={t("searchBilling", lang)} lang={lang} setLang={setLang}>
-      <div className="flex items-center justify-between px-4 py-2.5 bg-[#f5f6f8] border-b border-slate-200 shrink-0">
+      <div className="print:hidden flex items-center justify-between px-4 py-2.5 bg-[#f5f6f8] border-b border-slate-200 shrink-0">
         <Btn variant="outline" size="sm" onClick={() => onNavigate("search-billing")}><Icon name="chevron-left" size={14} />{t("returnButton", lang)}</Btn>
         <div className="flex-1" />
         <Btn variant="primary" size="sm" onClick={() => void printAction.run(() => printBillingDocument(lang, message => printDialog.alert(message)))} disabled={items.length === 0 || printAction.busy}><Icon name="printer" size={15} />{t("printButton", lang)}</Btn>
@@ -3963,7 +4022,7 @@ function SchedulePage({ orders: _orders, setOrders, products, onNavigate, lang, 
   const [calendarOrders, setCalendarOrders] = useState<OrderRecord[]>([]);
 const [calendarLoading, setCalendarLoading] = useState(true);
   const filterPanel = useResizablePanel({ initial: 192, min: 150, max: 360, storageKey: "kiyometa.schedule.filter" });
-  const detailPanel = useResizablePanel({ initial: 320, min: 220, max: 560, storageKey: "kiyometa.schedule.detail" });
+  const detailPanel = useResizablePanel({ initial: 320, min: 220, max: 560, storageKey: "kiyometa.schedule.detail", edge: "left" });
 
   const productByKey = useMemo(() => {
     const m = new Map<string, Product>();
@@ -4291,8 +4350,8 @@ function ChecklistPage({ orderId, orders, setOrders, products, onNavigate, lang 
   const productNumber = product?.productNumber || "-";
 
   return (
-    <div className="flex flex-col h-full bg-white overflow-hidden" style={{ fontFamily: "'Work Sans', system-ui, sans-serif" }}>
-      <header className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-[#1a3458] shrink-0 sm:px-4">
+    <div className="print-document-shell flex flex-col h-full bg-white overflow-hidden" style={{ fontFamily: "'Work Sans', system-ui, sans-serif" }}>
+      <header className="print:hidden flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-[#1a3458] shrink-0 sm:px-4">
         <div className="flex flex-wrap gap-2">
           <button onClick={() => onNavigate("order-entry")} className="px-4 py-1.5 bg-[#e0f0ff] text-slate-800 text-sm font-600 border border-slate-300 rounded-sm hover:bg-white cursor-pointer">{t("returnButton", lang)}</button>
           <button onClick={handleSaveAndReturn} className="px-4 py-1.5 bg-[#e0f0ff] text-slate-800 text-sm font-600 border border-slate-300 rounded-sm hover:bg-white cursor-pointer">{t("saveAndReturn", lang)}</button>
@@ -4303,7 +4362,7 @@ function ChecklistPage({ orderId, orders, setOrders, products, onNavigate, lang 
         </div>
       </header>
 
-      <div className="flex-1 overflow-y-auto p-3 pt-4 sm:p-4 sm:pt-5">
+      <div className="checklist-print-content flex-1 overflow-y-auto p-3 pt-4 sm:p-4 sm:pt-5">
         <div className="mb-6 grid grid-cols-1 gap-4 md:grid-cols-3">
           <div className="border border-slate-400 rounded-sm flex flex-col h-full">
             <div className="flex border-b border-slate-400">
@@ -4669,7 +4728,7 @@ export default function App({ lang, setLang }: { lang: Lang; setLang: (lang: Lan
   }
 
   return (
-    <div className="flex h-full flex-col overflow-hidden" style={{ fontFamily: "'Work Sans', system-ui, sans-serif", fontSize: "16px" }}>
+    <div className="app-route-frame flex h-full flex-col overflow-hidden" style={{ fontFamily: "'Work Sans', system-ui, sans-serif", fontSize: "16px" }}>
       <RecoveryStatus lang={lang} onOpenScan={openScan} scanOpen={scanOpen} />
       <NetworkStatusBanner lang={lang} />
       {/* One stable boundary around every page. Because it is always mounted,

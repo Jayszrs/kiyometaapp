@@ -28,6 +28,7 @@ interface ResizablePanelOptions {
   min: number;
   max: number;
   storageKey?: string;
+  edge?: "left" | "right";
 }
 
 interface ResizeBounds {
@@ -50,10 +51,11 @@ function readStoredWidth(storageKey: string | undefined, initial: number, min: n
 // Widths are applied straight to the DOM during a drag so the rest of the page
 // (large forms, lists) never re-renders per pointer move; React state only
 // catches up once the drag ends, which keeps the gesture smooth on a tablet.
-export function useResizablePanel<T extends HTMLElement = HTMLElement>({ initial, min, max, storageKey }: ResizablePanelOptions) {
+export function useResizablePanel<T extends HTMLElement = HTMLElement>({ initial, min, max, storageKey, edge = "right" }: ResizablePanelOptions) {
   const isWide = useMediaQuery(RESIZE_BREAKPOINT);
+  const direction = edge === "left" ? -1 : 1;
   const panelRef = useRef<T | null>(null);
-  const dragState = useRef<{ startX: number; startWidth: number; bounds: ResizeBounds } | null>(null);
+  const dragState = useRef<{ pointerId: number; startX: number; startWidth: number; bounds: ResizeBounds } | null>(null);
 
   const [width, setWidth] = useState(() => readStoredWidth(storageKey, initial, min, max));
 
@@ -94,8 +96,9 @@ export function useResizablePanel<T extends HTMLElement = HTMLElement>({ initial
 
   const onPointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
     const panel = panelRef.current;
-    if (!panel) return;
+    if (!panel || dragState.current || event.button !== 0) return;
     dragState.current = {
+      pointerId: event.pointerId,
       startX: event.clientX,
       startWidth: panel.getBoundingClientRect().width,
       bounds: measureBounds(),
@@ -107,13 +110,13 @@ export function useResizablePanel<T extends HTMLElement = HTMLElement>({ initial
 
   const onPointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
     const state = dragState.current;
-    if (!state) return;
-    const raw = state.startWidth + (event.clientX - state.startX);
+    if (state?.pointerId !== event.pointerId) return;
+    const raw = state.startWidth + direction * (event.clientX - state.startX);
     applyWidth(Math.min(state.bounds.upper, Math.max(state.bounds.lower, raw)));
-  }, [applyWidth]);
+  }, [applyWidth, direction]);
 
   const endDrag = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!dragState.current) return;
+    if (dragState.current?.pointerId !== event.pointerId) return;
     dragState.current = null;
     document.body.classList.remove("is-resizing");
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
@@ -133,12 +136,12 @@ export function useResizablePanel<T extends HTMLElement = HTMLElement>({ initial
     event.preventDefault();
     const { lower, upper } = measureBounds();
     const current = panel.getBoundingClientRect().width;
-    const delta = event.key === "ArrowRight" ? KEYBOARD_STEP : -KEYBOARD_STEP;
+    const delta = direction * (event.key === "ArrowRight" ? KEYBOARD_STEP : -KEYBOARD_STEP);
     const next = Math.round(Math.min(upper, Math.max(lower, current + delta)));
     applyWidth(next);
     setWidth(next);
     persist(next);
-  }, [applyWidth, measureBounds, persist]);
+  }, [applyWidth, direction, measureBounds, persist]);
 
   const onDoubleClick = useCallback(() => {
     applyWidth(initial);
@@ -177,6 +180,7 @@ export function ResizeHandle({ label, ...handleProps }: ResizeHandleProps & { la
       tabIndex={0}
       className="resize-handle"
       {...handleProps}
+      onLostPointerCapture={handleProps.onPointerCancel}
     >
       <span className="resize-handle-grip" aria-hidden="true" />
     </div>

@@ -22,6 +22,27 @@ import java.io.File
 
 class MainActivity : FlutterActivity() {
     private val channelName = "com.example.kiyometaapp/bridge"
+    private val documentMarginMils = 394 // 10 mm
+
+    private fun withDocumentMargins(attributes: PrintAttributes): PrintAttributes {
+        val margins = attributes.minMargins
+        val adjusted = PrintAttributes.Margins(
+            maxOf(documentMarginMils, margins?.leftMils ?: 0),
+            maxOf(documentMarginMils, margins?.topMils ?: 0),
+            maxOf(documentMarginMils, margins?.rightMils ?: 0),
+            maxOf(documentMarginMils, margins?.bottomMils ?: 0),
+        )
+        if (adjusted == margins) return attributes
+
+        val builder = PrintAttributes.Builder().setMinMargins(adjusted)
+        attributes.mediaSize?.let { builder.setMediaSize(it) }
+        attributes.resolution?.let { builder.setResolution(it) }
+        if (attributes.colorMode != 0) builder.setColorMode(attributes.colorMode)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && attributes.duplexMode != 0) {
+            builder.setDuplexMode(attributes.duplexMode)
+        }
+        return builder.build()
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -127,7 +148,13 @@ class MainActivity : FlutterActivity() {
                             cancel: CancellationSignal?,
                             callback: LayoutResultCallback?,
                             extras: Bundle?,
-                        ) = delegate.onLayout(old, new, cancel, callback, extras)
+                        ) = delegate.onLayout(
+                            old?.let { withDocumentMargins(it) },
+                            new?.let { withDocumentMargins(it) },
+                            cancel,
+                            callback,
+                            extras,
+                        )
 
                         override fun onWrite(
                             pages: Array<out PageRange>?,
@@ -142,7 +169,10 @@ class MainActivity : FlutterActivity() {
                         }
                     }
 
-                    printManager.print(jobName, adapter, PrintAttributes.Builder().build())
+                    val attributes = PrintAttributes.Builder()
+                        .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+                        .build()
+                    printManager.print(jobName, adapter, withDocumentMargins(attributes))
                 }
             }
 

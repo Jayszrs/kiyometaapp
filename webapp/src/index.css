@@ -527,8 +527,16 @@ select:not([class*="appearance-none"]) {
 @media (prefers-reduced-motion: reduce) { .suggestion-popover, .suggestion-item { animation: none; } }
 .invoice-sender { overflow-wrap: anywhere; }
 @media print {
+  html, body, #root, .app-route-frame, .route-stage, .print-document-shell {
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
+  .app-route-frame, .route-stage, .print-document-shell { display: block !important; background: white !important; animation: none !important; }
+  .checklist-print-content { overflow: visible !important; padding: 0 !important; }
   .billing-print-viewport { display: block !important; overflow: visible !important; padding: 0 !important; background: white !important; }
   .billing-document { max-width: none !important; overflow: visible !important; padding: 0 !important; box-shadow: none !important; }
+  .billing-document table { min-width: 0 !important; overflow-wrap: anywhere; }
   .billing-document thead { display: table-header-group; }
   .billing-document tr { break-inside: avoid; }
   .popup-backdrop { display: none !important; }
