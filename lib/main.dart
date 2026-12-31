@@ -356,6 +356,8 @@ class _WebViewHomeState extends State<WebViewHome> with WidgetsBindingObserver {
       final value = type.toLowerCase();
       if (value == 'application/pdf' || value == '.pdf') {
         extensions.add('pdf');
+      } else if (value == 'application/json' || value == '.json') {
+        extensions.add('json');
       } else if (value == '.mp4' || value == 'video/mp4') {
         extensions.add('mp4'); // Some shares append this to HEIF still photos.
       } else if (value.startsWith('image/')) {

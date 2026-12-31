@@ -5,6 +5,7 @@ import { AuthContext, useSession, signOut } from "./lib/auth";
 import type { Lang } from "./App";
 import { DialogProvider } from "./components/AppDialog";
 import { PageLoading } from "./components/LoadingDialog";
+import { DeviceBackupProvider } from "./components/DeviceBackup";
 
 export default function AuthGate() {
   const { session, profile, loading, updateProfile } = useSession();
@@ -50,7 +51,9 @@ export default function AuthGate() {
     <AuthContext.Provider value={{ email: session.user.email ?? "", profile, signOut, updateProfile }}>
       <div className={`h-full ${languageChanging ? "language-change" : ""}`}>
         <DialogProvider lang={lang}>
-          <App key={profile.id} lang={lang} setLang={setLang} />
+          <DeviceBackupProvider key={profile.id} lang={lang}>
+            <App lang={lang} setLang={setLang} />
+          </DeviceBackupProvider>
         </DialogProvider>
       </div>
     </AuthContext.Provider>

@@ -1,3 +1,5 @@
+import { createPortal } from "react-dom";
+import { useDeviceBackup } from "./components/DeviceBackup";
 import { buildBomTree } from "./lib/bom";
 import { createContext, lazy, Suspense, useContext, useState, useMemo, useEffect, useRef, useTransition } from "react";
 import { useAuth, useCanDelete } from "./lib/auth";
@@ -668,6 +670,7 @@ function UserMenuButton({ onNavigate, lang }: { onNavigate: (p: Page) => void; l
 
 function NavDrawer({ open, onClose, onNavigate, lang = "en", activePage }: { open: boolean; onClose: () => void; onNavigate: (p: Page, mode?: DeliverySlipMode, orderId?: string) => void; lang?: Lang; activePage?: Page }) {
   const { profile } = useAuth();
+  const backup = useDeviceBackup();
   useEffect(() => {
     if (!open) return;
     const escape = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
@@ -688,7 +691,7 @@ function NavDrawer({ open, onClose, onNavigate, lang = "en", activePage }: { ope
       ? [{ key: "navManagement" as const, page: "management" as Page, icon: "shield" }]
       : []),
   ];
-  return (
+  return createPortal(
     <div className={`drawer-backdrop fixed inset-0 z-50 flex ${open ? "is-open" : "is-closing"}`} aria-hidden={!open} inert={!open}>
       <div className="absolute inset-0 bg-black/40" onClick={onClose} />
        <nav aria-label={t("navTitle", lang)} className={`nav-drawer-panel relative h-full w-[min(18rem,88vw)] bg-white flex flex-col shadow-xl ${open ? "is-open" : "is-closing"}`}>
@@ -698,7 +701,7 @@ function NavDrawer({ open, onClose, onNavigate, lang = "en", activePage }: { ope
             <Icon name="close" size={18} />
           </button>
         </div>
-        <div className="flex-1 py-2">
+        <div className="min-h-0 flex-1 overflow-y-auto py-2">
           {items.map(item => (
             <button key={item.key} onClick={() => { onNavigate(item.page); onClose(); }}
               className={`nav-item w-full flex items-center gap-4 px-5 py-3 text-left border-b border-slate-100 cursor-pointer ${item.page === activePage ? "bg-[#1a3458]/10 hover:bg-[#1a3458]/15" : "hover:bg-slate-50"}`}>
@@ -708,6 +711,13 @@ function NavDrawer({ open, onClose, onNavigate, lang = "en", activePage }: { ope
               <span className={`text-base ${item.page === activePage ? "font-700 text-[#1a3458]" : "font-600 text-slate-800"}`}>{t(item.key, lang)}</span>
             </button>
           ))}
+          <button type="button" onClick={() => { onClose(); backup.open(); }}
+            className="nav-item flex w-full items-center gap-4 border-b border-slate-100 px-5 py-3 text-left hover:bg-slate-50">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded bg-[#1a3458] text-white">
+              <Icon name="database" size={16} />
+            </span>
+            <span className="text-base font-600 text-slate-800">{lang === "ja" ? "端末バックアップ" : "Device backup"}</span>
+          </button>
         </div>
         {/* The operator identity needs a wrapper with room, not a label squeezed
             next to an icon in the header. Sitting at the end of the drawer it
@@ -724,7 +734,7 @@ function NavDrawer({ open, onClose, onNavigate, lang = "en", activePage }: { ope
           </div>
         </div>
       </nav>
-    </div>
+    </div>, document.body
   );
 }
 
@@ -871,7 +881,10 @@ function ScanModal({ clients, products, onClose, onApply, lang }: {
   };
 
   useEffect(() => {
-    const resume = () => { if (navigator.onLine && getOcrRecovery(profile.id) && !scanLinesRef.current && !requestRef.current) void scanFile(); };
+    const resume = () => {
+      const recovery = getOcrRecovery(profile.id);
+      if (recovery && (recovery.lines || navigator.onLine) && !scanLinesRef.current && !requestRef.current) void scanFile();
+    };
     resume();
     window.addEventListener("online", resume);
     window.addEventListener("kiyometa-resume", resume);
@@ -4902,19 +4915,21 @@ export default function App({ lang, setLang }: { lang: Lang; setLang: (lang: Lan
 
   return (
     <div className="app-route-frame flex h-full flex-col overflow-hidden" style={{ fontFamily: "'Work Sans', system-ui, sans-serif", fontSize: "16px" }}>
-      <RecoveryStatus lang={lang} onOpenScan={openScan} scanOpen={scanOpen} onOpenProgress={orderId => void navigate("production-progress", undefined, orderId)} />
-      <NetworkStatusBanner lang={lang} />
-      {scanRouting.stage !== "idle" && (
-        <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-blue-200 bg-blue-50 px-3 py-1.5 text-sm text-[#1a3458] print:hidden">
-          <span role="status" className="min-w-0 flex-1">
-            <strong>{lang === "ja" ? "OCRインポート未完了" : "Unfinished OCR import"}</strong>
-            {" · "}{scanRouting.data.orderNumber || scanRouting.data.client}
-            {" · "}{scanRouting.stage === "need-client" ? (lang === "ja" ? "取引先登録" : "Register client") : scanRouting.stage === "need-product" ? (lang === "ja" ? "製品登録" : "Register product") : (lang === "ja" ? "受注登録" : "Save order")}
-          </span>
-          <button className="rounded border border-blue-300 bg-white px-3 py-1 font-700" onClick={resumeScan}>{lang === "ja" ? "インポートを続行" : "Continue import"}</button>
-          <button className="px-2 py-1 underline" onClick={() => void discardScan()}>{lang === "ja" ? "インポートを破棄" : "Discard import"}</button>
-        </div>
-      )}
+      <div className="app-notices shrink-0 print:hidden">
+        <RecoveryStatus lang={lang} onOpenScan={openScan} scanOpen={scanOpen} onOpenProgress={orderId => void navigate("production-progress", undefined, orderId)} />
+        <NetworkStatusBanner lang={lang} />
+        {scanRouting.stage !== "idle" && (
+          <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-blue-200 bg-blue-50 px-3 py-1.5 text-sm text-[#1a3458] print:hidden">
+            <span role="status" className="min-w-0 flex-1">
+              <strong>{lang === "ja" ? "OCRインポート未完了" : "Unfinished OCR import"}</strong>
+              {" · "}{scanRouting.data.orderNumber || scanRouting.data.client}
+              {" · "}{scanRouting.stage === "need-client" ? (lang === "ja" ? "取引先登録" : "Register client") : scanRouting.stage === "need-product" ? (lang === "ja" ? "製品登録" : "Register product") : (lang === "ja" ? "受注登録" : "Save order")}
+            </span>
+            <button className="rounded border border-blue-300 bg-white px-3 py-1 font-700" onClick={resumeScan}>{lang === "ja" ? "インポートを続行" : "Continue import"}</button>
+            <button className="px-2 py-1 underline" onClick={() => void discardScan()}>{lang === "ja" ? "インポートを破棄" : "Discard import"}</button>
+          </div>
+        )}
+      </div>
       {/* One stable boundary around every page. Because it is always mounted,
           a transition into a still-downloading module keeps the previous page
           visible instead of revealing the fallback; the fallback only appears

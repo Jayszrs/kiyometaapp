@@ -35,8 +35,17 @@ The app saves an account-scoped device snapshot in IndexedDB every 24 hours of
 elapsed time, while the app is open or when it next opens. It can run offline.
 The seven most recent snapshots include cached records, drafts, and queued
 submissions. The backup button in the offline or pending-work banner exports
-the latest snapshot. This covers device data. The Supabase database and file
-storage have their own backup lifecycle.
+the latest snapshot. The navigation menu's **Device backup** also offers
+**Restore from JSON**. Select an export from the same account and confirm the
+restore. The app takes a fresh local snapshot before replacing matching drafts
+and reloads, including when the cached app is running offline. Current queued
+requests take precedence over matching requests in the file. Restored requests
+keep their original IDs and resume when connected. Older exports can be imported
+if they include the exporting account's cached profile. Completed OCR results
+and guided imports can be restored. An unfinished scan may need its original
+photo again because the JSON does not include the uploaded image bytes. This
+covers device data. The Supabase database and file storage have their own
+backup lifecycle.
 
 An Android force-stop does not execute JavaScript. Already accepted server work
 can continue; unsent order and production-stage submissions resume on next open. There is no native

@@ -60,10 +60,10 @@ function accessBackups<T>(owner: string, apply: (snapshots: DeviceBackup[], stor
   });
 }
 
-export async function backupDeviceWork(owner: string, now = Date.now()): Promise<DeviceBackup | undefined> {
+export async function backupDeviceWork(owner: string, now = Date.now(), force = false): Promise<DeviceBackup | undefined> {
   if (!owner) return undefined;
   return accessBackups(owner, (snapshots, store) => {
-    if (snapshots[0] && now - snapshots[0].createdAt < 24 * 60 * 60 * 1000) return snapshots[0];
+    if (!force && snapshots[0] && now - snapshots[0].createdAt < 24 * 60 * 60 * 1000) return snapshots[0];
     const prefix = recoveryKey(owner, "");
     const entries: [string, string][] = [];
     for (let index = 0; index < localStorage.length; index++) {

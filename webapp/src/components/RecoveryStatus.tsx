@@ -6,9 +6,9 @@ import { pendingOrders, syncOrders, discardSubmission, retryReviewedSubmission, 
 import { fetchOrdersByIds } from "../lib/db";
 import type { Lang, OrderRecord } from "../App";
 import { getOcrRecovery, clearOcrRecovery } from "../lib/ocrClient";
-import { backupDeviceWork, readRecovery, type DeviceBackup } from "../lib/recoveryStorage";
+import { readRecovery } from "../lib/recoveryStorage";
 import { NETWORK_RESTORED_EVENT } from "../lib/networkStatus";
-import { saveFileNative } from "../lib/nativeBridge";
+import { useDeviceBackup } from "./DeviceBackup";
 import { productionDraftSlot, productionSyncEvent, syncProductionDrafts, type ProductionTaskDraft } from "../lib/productionOutbox";
 
 export function orderSubmissionReason(item: Pick<PendingOrder, "state" | "reason" | "code" | "message">, lang: Lang): string {
@@ -43,22 +43,17 @@ export default function RecoveryStatus({ lang, onOpenScan, scanOpen, onOpenProgr
   const [storageError, setStorageError] = useState(false);
   const [busy, setBusy] = useState(false);
   const [scan, setScan] = useState(() => getOcrRecovery(profile.id));
-  const [backup, setBackup] = useState<DeviceBackup>();
+  const backup = useDeviceBackup();
   const [editing, setEditing] = useState<{ requestId: string; order: OrderRecord } | null>(null);
   const text = (en: string, ja: string) => lang === "ja" ? ja : en;
   const message = (error: unknown) => error instanceof BlockedOrderError ? orderSubmissionReason(error.submission, lang)
     : error instanceof QueuedOrderError ? orderSubmissionReason({ state: "pending", reason: error.reason }, lang) : userError(error, lang);
   useEffect(() => {
     let active = true;
-    let nextBackupCheck = 0;
     const update = () => setItems(pendingOrders(profile.id));
     const resume = (event?: Event) => {
       if (!active) return;
       setOnline(navigator.onLine);
-      if (Date.now() >= nextBackupCheck) {
-        nextBackupCheck = Date.now() + 60_000;
-        void backupDeviceWork(profile.id).then(value => { if (active) setBackup(value); }).catch(() => { if (active) setStorageError(true); });
-      }
       if (navigator.onLine && (event?.type !== NETWORK_RESTORED_EVENT || pendingOrders(profile.id).some(item => item.state === "pending"))) {
         void syncOrders(profile.id);
       }
@@ -122,19 +117,6 @@ export default function RecoveryStatus({ lang, onOpenScan, scanOpen, onOpenProgr
     finally { setBusy(false); }
   };
 
-  const downloadBackup = () => {
-    if (!backup) return;
-    const name = "kiyometa-device-backup-" + new Date(backup.createdAt).toISOString().slice(0, 10) + ".json";
-    const json = JSON.stringify(backup, null, 2);
-    if (saveFileNative(name, "application/json", new TextEncoder().encode(json))) return;
-    const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = name;
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
-  };
-
   const showOcr = !!scan && !scanOpen;
   if (online && !items.length && !stages.length && !storageError && !showOcr) return null;
   const blocked = items.filter(item => item.state === "blocked").length + stages.filter(([, draft]) => draft.conflict || draft.errorCode).length;
@@ -161,7 +143,7 @@ export default function RecoveryStatus({ lang, onOpenScan, scanOpen, onOpenProgr
         {!!scan && <button onClick={onOpenScan} className="rounded border border-amber-400 px-3 py-1">{text("Open scan", "スキャンを開く")}</button>}
         {!!scan && <button onClick={() => { clearOcrRecovery(profile.id); setScan(undefined); }} className="rounded border border-amber-400 px-3 py-1">{text("Discard scan", "スキャンを破棄")}</button>}
         {!!(items.length || stages.length) && <button onClick={() => setExpanded(!expanded)} aria-expanded={expanded} className="rounded border border-amber-400 px-3 py-1 font-600">{text("Pending submissions", "保留中の送信")}</button>}
-        {backup && <button type="button" title={new Date(backup.createdAt).toLocaleString()} onClick={downloadBackup} className="rounded border border-amber-400 px-3 py-1">{text("Download device backup", "端末バックアップを保存")}</button>}
+        {backup.available && <button type="button" onClick={backup.download} className="rounded border border-amber-400 px-3 py-1">{text("Download device backup", "端末バックアップを保存")}</button>}
       </div>
     </div>
     {expanded && <ul className="mt-2 max-h-56 space-y-2 overflow-y-auto">
