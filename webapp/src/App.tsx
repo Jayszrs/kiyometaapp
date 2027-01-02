@@ -1184,7 +1184,7 @@ function HomePage({ orders, onNavigate, onOpenScan, lang, setLang }: { orders: O
 
   return (
     <AppShell onNavigate={onNavigate} title={t("appTitle", lang)} activePage="home" lang={lang} setLang={setLang}>
-      <div className="page-enter flex-1 overflow-y-auto">
+      <div className="route-content page-enter flex-1 overflow-y-auto">
         <div className="border-b border-slate-200 bg-white">
           <PageContainer className="flex flex-col gap-3 px-4 pb-5 pt-6 sm:flex-row sm:items-end sm:justify-between sm:px-8 sm:pt-7">
             <div>
@@ -1862,7 +1862,7 @@ function OrderEntryPage({ orders, setOrders, clients, products, scanRouting, ini
   return (
     <AppShell onNavigate={onNavigate} title={t("appTitle", lang)} activePage="order-entry" showBack backTarget="home" backLabel={t("backButton", lang)} lang={lang} setLang={setLang}>
 
-      <div className="responsive-workspace flex flex-1 overflow-hidden min-h-0">
+      <div className="route-content responsive-workspace flex flex-1 overflow-hidden min-h-0">
 
         {/* Column 1: Filter & Sort */}
         <aside ref={filterPanel.panelRef} className="responsive-panel responsive-panel-filter w-52 flex flex-col bg-white border-r-2 border-slate-200 shrink-0 overflow-y-auto">
@@ -2550,7 +2550,7 @@ function SearchBillingPage({ orders: _orders, setOrders, clients, products, onNa
 
   return (
     <AppShell onNavigate={onNavigate} title={t("searchBilling", lang)} activePage="search-billing" showBack backTarget="home" backLabel={t("backButton", lang)} lang={lang} setLang={setLang}>
-      <div className="responsive-workspace flex flex-1 overflow-hidden">
+      <div className="route-content responsive-workspace flex flex-1 overflow-hidden">
         <aside ref={filterPanel.panelRef} className="responsive-panel responsive-panel-filter w-56 bg-white border-r-2 border-slate-200 overflow-y-auto shrink-0 flex flex-col">
 
           {/* Search Period */}
@@ -2898,7 +2898,7 @@ function InvoicePage({ orders, clients, orderIds, lang, setLang, onNavigate }: {
         <div className="flex-1" />
         <Btn variant="primary" size="sm" onClick={() => void printAction.run(() => printBillingDocument(lang, message => dialog.alert(message)))} disabled={items.length === 0 || printAction.busy}><Icon name="printer" size={15} />{t("printButton", lang)}</Btn>
       </div>
-      <div className="billing-print-viewport flex-1 overflow-y-auto flex justify-center bg-slate-300 p-2 sm:p-8">
+      <div className="route-content billing-print-viewport flex-1 overflow-y-auto flex justify-center bg-slate-300 p-2 sm:p-8">
         <div className="billing-document w-full max-w-2xl overflow-x-auto bg-white p-4 shadow-md sm:p-10">
           <div className="text-center mb-8">
             <h2 className="text-3xl font-700 text-slate-800 inline-block pb-2 border-b-2 border-slate-800">{t("invoiceTitle", lang)}</h2>
@@ -3192,7 +3192,7 @@ function ClientMasterPage({ clients, setClients, products, scanRouting, advanceS
       {isScanRouted && (
         <ScanBanner message={lang === "ja" ? `取引先「${sd?.client}」が取引先マスタに見つかりませんでした。下の入力内容を確認のうえ保存してください。スキャン受注の取込を続行できます。` : `Client "${sd?.client}" was not found in the Client Master. Please review the pre-filled details below and click Save to continue the scanned order import.`} />
       )}
-      <PageContainer className="responsive-workspace flex flex-1 overflow-hidden">
+      <PageContainer className="route-content responsive-workspace flex flex-1 overflow-hidden">
         <aside ref={listPanel.panelRef} className="responsive-panel responsive-panel-list w-60 bg-white border-r border-slate-200 flex flex-col shrink-0 overflow-hidden">
           <div className="p-3 border-b border-slate-200 shrink-0">
             <div className="flex items-center gap-2 px-3.5 py-2.5 border-2 border-slate-300 rounded-sm bg-white transition-colors">
@@ -3686,7 +3686,7 @@ function ProductMasterPage({ products, setProducts, clients, scanRouting, advanc
       {isScanRouted && (
         <ScanBanner message={lang === "ja" ? `製品「${sd?.productName}」(${sd?.productNumber}) が製品マスタに見つかりませんでした。下の入力内容を確認のうえ保存してください。スキャン受注の取込を続行できます。` : `Product "${sd?.productName}" (${sd?.productNumber}) was not found in the Product Master. Please review the pre-filled details below and click Save to continue the scanned order import.`} />
       )}
-      <PageContainer className="responsive-workspace flex flex-1 overflow-hidden">
+      <PageContainer className="route-content responsive-workspace flex flex-1 overflow-hidden">
         <aside ref={listPanel.panelRef} className="responsive-panel responsive-panel-list w-60 bg-white border-r border-slate-200 flex flex-col shrink-0 overflow-hidden">
           <div className="p-3 border-b border-slate-200 shrink-0">
             <div className="flex items-center gap-2 px-3.5 py-2.5 border-2 border-slate-300 rounded-sm bg-white transition-colors">
@@ -4024,7 +4024,7 @@ function DeliverySlipPage({ mode, orders, clients, products, orderIds, lang, set
         <div className="flex-1" />
         <Btn variant="primary" size="sm" onClick={() => void printAction.run(() => printBillingDocument(lang, message => printDialog.alert(message)))} disabled={items.length === 0 || printAction.busy}><Icon name="printer" size={15} />{t("printButton", lang)}</Btn>
       </div>
-      <div className="billing-print-viewport flex-1 overflow-y-auto flex justify-center bg-slate-300 p-2 sm:p-8">
+      <div className="route-content billing-print-viewport flex-1 overflow-y-auto flex justify-center bg-slate-300 p-2 sm:p-8">
         <div className="billing-document w-full max-w-2xl overflow-x-auto bg-white p-4 shadow-md sm:p-10">
           <h2 className="text-3xl font-700 text-slate-800 pb-2 border-b-2 border-slate-800 inline-block mb-2">{t("deliverySlipTitle", lang)}</h2>
           <div className="mb-6 grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -4220,7 +4220,7 @@ const [calendarLoading, setCalendarLoading] = useState(true);
 
   return (
     <AppShell onNavigate={onNavigate} title={t("scheduleTitle", lang)} activePage="schedule" showBack backTarget="home" backLabel={t("backButton", lang)} lang={lang} setLang={setLang}>
-      <div className="responsive-workspace schedule-workspace flex flex-1 overflow-hidden min-h-0 bg-[#f5f6f8]">
+      <div className="route-content responsive-workspace schedule-workspace flex flex-1 overflow-hidden min-h-0 bg-[#f5f6f8]">
         <aside ref={filterPanel.panelRef} className="responsive-panel responsive-panel-filter w-48 flex flex-col bg-[#1a3458] border-r border-slate-200 shrink-0 p-2 gap-2 overflow-y-auto min-h-0">
           <p className="mt-1 px-2 text-xs font-700 text-white/60 shrink-0">{t("scheduleFilter", lang)}</p>
           <div className="flex flex-col gap-1.5">
@@ -4464,7 +4464,7 @@ function ChecklistPage({ orderId, orders, setOrders, products, onNavigate, lang 
         </div>
       </header>
 
-      <div className="checklist-print-content flex-1 overflow-y-auto p-3 pt-4 sm:p-4 sm:pt-5">
+      <div className="route-content checklist-print-content flex-1 overflow-y-auto p-3 pt-4 sm:p-4 sm:pt-5">
         <div className="mb-6 grid grid-cols-1 gap-4 md:grid-cols-3">
           <div className="border border-slate-400 rounded-sm flex flex-col h-full">
             <div className="flex border-b border-slate-400">
@@ -4894,7 +4894,7 @@ export default function App({ lang, setLang }: { lang: Lang; setLang: (lang: Lan
   if (dataState === "error") {
     return (
       <AppShell onNavigate={navigate} title={t("appTitle", lang)} activePage={page} lang={lang} setLang={setLang}>
-      <div className="flex flex-1 items-center justify-center bg-[#f5f6f8] p-8" style={{ fontFamily: "'Work Sans', system-ui, sans-serif" }}>
+      <div className="route-content flex flex-1 items-center justify-center bg-[#f5f6f8] p-8" style={{ fontFamily: "'Work Sans', system-ui, sans-serif" }}>
         <div className="w-full max-w-lg rounded-lg border border-red-200 bg-white p-6 shadow-sm">
           <div className="flex items-start gap-3">
             <Icon name="alert-triangle" size={20} className="mt-0.5 shrink-0 text-red-600" />
@@ -4939,7 +4939,7 @@ export default function App({ lang, setLang }: { lang: Lang; setLang: (lang: Lan
       <ModuleErrorBoundary resetKey={page} onRetry={() => setModuleAttempt(attempt => attempt + 1)}
         fallback={(_error, retry) => (
           <AppShell onNavigate={navigate} title={t("appTitle", lang)} activePage={page} lang={lang} setLang={setLang}>
-            <div className="flex flex-1 items-center justify-center overflow-y-auto p-5">
+            <div className="route-content flex flex-1 items-center justify-center overflow-y-auto p-5">
               <section role="alert" className="w-full max-w-lg rounded-sm border border-red-200 bg-white p-6">
                 <h1 className="text-lg font-700 text-slate-800">{lang === "ja" ? "画面を表示できませんでした" : "This module could not be displayed"}</h1>
                 <p className="mt-2 text-sm text-slate-600">{lang === "ja" ? "通信状態を確認して再試行するか、メニューから別の画面を開いてください。" : "Check your connection and retry, or open another module from the menu."}</p>

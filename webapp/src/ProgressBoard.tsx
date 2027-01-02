@@ -347,7 +347,7 @@ export default function ProgressBoard({ orders, products, onNavigate, lang, setL
 
   return (
     <AppShell onNavigate={onNavigate} title={text("Production Stage Progress", "製作工程進捗")} activePage="production-progress" showBack backTarget="home" backLabel={text("Home", "ホーム")} lang={lang} setLang={setLang}>
-      <main className="page-enter flex-1 overflow-y-auto bg-[#f5f6f8] p-3 sm:p-5">
+      <main className="route-content page-enter flex-1 overflow-y-auto bg-[#f5f6f8] p-3 sm:p-5">
         <PageContainer className="space-y-4">
           <section className="rounded-sm border border-slate-200 bg-white p-4">
               {(focusOrder || focusProductId) && <div className="mb-3 flex items-center justify-between rounded bg-sky-50 px-3 py-2 text-sm text-sky-900"><span>{text("Showing matching production orders", "該当する製造受注を表示しています")}</span><button type="button" onClick={() => { setFocusOrder(""); setSearch(""); onNavigate("production-progress"); }} className="font-700 underline">{text("Show all orders", "すべての受注を表示")}</button></div>}

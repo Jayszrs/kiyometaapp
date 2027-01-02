@@ -259,7 +259,7 @@ export default function ManagementPage({ onNavigate, initialTab = "users", lang,
         </PageContainer>
       </div>
 
-      <main aria-busy={actionBusy} className="management-content page-enter flex-1 overflow-y-auto p-3 sm:p-6">
+      <main aria-busy={actionBusy} className="route-content management-content page-enter flex-1 overflow-y-auto p-3 sm:p-6">
         <PageContainer className="space-y-4">
           {error && <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"><span>{error}</span><button type="button" disabled={actionBusy || busy} onClick={() => void load(true)} className="rounded border border-red-300 bg-white px-3 py-1.5 font-700 text-red-700 hover:bg-red-100 disabled:opacity-50">{busy ? text("Checking...", "確認中…") : text("Check again", "再確認")}</button></div>}
           {notice && <div role="status" className="motion-notice flex items-center gap-3 rounded border border-emerald-200 bg-emerald-50 pl-4 pr-1 py-1 text-sm text-emerald-700"><span className="flex-1 py-2">{notice}</span><button type="button" onClick={() => setNotice("")} aria-label={text("Dismiss notification", "通知を閉じる")} className="flex min-h-11 min-w-11 items-center justify-center rounded text-xl active:bg-emerald-200">×</button></div>}

@@ -957,7 +957,7 @@ export default function InventoryPage({ products, onNavigate, lang, setLang }: P
         </nav><input value={search} onChange={event => setSearch(event.target.value)} placeholder={text("Search current tab...", "現在のタブを検索…")} aria-label={text("Search current tab", "現在のタブを検索")} className="rounded border border-slate-300 px-3 py-2 text-sm sm:w-64" /></PageContainer>
       </div>
 
-      <main className="flex-1 overflow-y-auto p-3 sm:p-6 print:hidden" style={{ scrollbarGutter: "stable" }}>
+      <main className="route-content flex-1 overflow-y-auto p-3 sm:p-6 print:hidden" style={{ scrollbarGutter: "stable" }}>
         <PageContainer className="space-y-5">
           <section aria-label={text("Inventory overview", "在庫概要")} className="grid grid-cols-2 gap-x-6 gap-y-3 border-b border-slate-200 pb-4 sm:grid-cols-4">
              {[{ label: text("Master items", "登録品目数"), value: Math.round(animatedItemCount).toLocaleString(), danger: false }, { label: text("Stock value", "在庫金額"), value: money(animatedStockValue), danger: false }, { label: text("Out of stock", "在庫切れ"), value: Math.round(animatedOutOfStock).toLocaleString(), danger: summary.outOfStock > 0 }, { label: text("Need purchase", "要発注"), value: Math.round(animatedReorderCount).toLocaleString(), danger: false }].map(card => <div key={card.label} className="min-w-0"><p className={`text-xs font-600 ${card.danger ? "text-red-600" : "text-slate-500"}`}>{card.label}</p><p className={`mt-1 text-xl font-700 tabular-nums sm:text-2xl ${card.danger ? "text-red-700" : "text-[#1a3458]"}`}>{initialLoading ? <span className="skeleton-block inline-block h-7 w-14 align-middle" /> : card.value}</p></div>)}
