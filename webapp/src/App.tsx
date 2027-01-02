@@ -1,9 +1,9 @@
 import { createPortal } from "react-dom";
 import { useDeviceBackup } from "./components/DeviceBackup";
-import { buildBomTree } from "./lib/bom";
+import WorkInstructionsPage from "./WorkInstructionsPage";
 import { createContext, lazy, Suspense, useContext, useState, useMemo, useEffect, useRef, useTransition } from "react";
 import { useAuth, useCanDelete } from "./lib/auth";
-import { fetchMasterPage, fetchClientsPage, fetchProductsPage, fetchOrdersPage, fetchOrdersForRange, fetchOrderStatusCounts, fetchProduct, fetchProductTasksByIds, markPreparationPrinted, fetchOrdersByIds, StaleOrderError, deleteOrder, upsertClient, deleteClient, upsertProduct, deleteProduct, signProductDrawings, validateDrawingFile } from "./lib/db";
+import { fetchMasterPage, fetchClientsPage, fetchProductsPage, fetchOrdersPage, fetchOrdersForRange, fetchOrderStatusCounts, fetchProduct, fetchOrdersByIds, deleteOrder, upsertClient, deleteClient, upsertProduct, deleteProduct, signProductDrawings, validateDrawingFile } from "./lib/db";
 import RecoveryStatus, { orderSubmissionReason } from "./components/RecoveryStatus";
 import { useDurableState } from "./lib/useDurableState";
 import { readRecovery, writeRecovery } from "./lib/recoveryStorage";
@@ -31,11 +31,10 @@ import { useLoadingScope } from "./lib/loading";
 import { useBillingAction, isAndroidWebView, printBillingDocument } from "./lib/billingActions";
 import { NETWORK_RESTORED_EVENT, NETWORK_STATUS_EVENT, friendlyNetworkMessage, isConnectivityError, reportConnectivityError, reportConnectivityRestored } from "./lib/networkStatus";
 import { AppError, userError } from "./lib/resultCodes";
-import { hasNativeBridge, printNative, saveFileNative } from "./lib/nativeBridge";
+import { hasNativeBridge, saveFileNative } from "./lib/nativeBridge";
 import {
   deleteBomItem,
   fetchManufacturingOperations,
-  fetchWipValuationSettings,
   fetchProductMaterialData,
   saveBomItem,
   type BomItem,
@@ -1377,7 +1376,7 @@ const LABELS = {
   qtyLabel:           { ja: "数量",             en: "Quantity" },
   taxExclAmount:      { ja: "税抜金額",          en: "Tax-excl. Amount" },
   qtyUnit:            { ja: "個",              en: "units" },
-  prePrepPrint:       { ja: "準備印刷",      en: "Preparation Print" },
+  prePrepPrint:       { ja: "作業指示書",      en: "Work Instructions" },
   singleSlipPrint:    { ja: "単一納品書印刷",     en: "Single Delivery Slip Print" },
   multipleSlipPrint:  { ja: "複数納品書印刷",     en: "Multiple Delivery Slip Print" },
   invoicePrint:       { ja: "請求書印刷",        en: "Invoice Print" },
@@ -2445,105 +2444,6 @@ function SearchBillingPage({ orders: _orders, setOrders, clients, products, onNa
     void dialog.alert(lang === "ja" ? `CSVのダウンロードを開始しました: ${link.download}` : `CSV download started: ${link.download}`);
   };
 
-  const printPreparation = async () => {
-    if (billingAction.isBusy()) return;
-    const bridge = hasNativeBridge();
-    if (!bridge && isAndroidWebView()) {
-      await printBillingDocument(lang, message => dialog.alert(message));
-      return;
-    }
-    const popup = bridge ? null : window.open("", "_blank", "width=960,height=720");
-    if (!bridge && !popup) {
-      dialog.alert(lang === "ja" ? "印刷画面がブロックされました。このアプリのポップアップを許可して、もう一度お試しください。" : "The print window was blocked. Allow pop-ups for this application and try again.");
-      return;
-    }
-    await billingAction.run(async () => {
-    if (popup) popup.opener = null;
-    const escape = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char] ?? char));
-    // Existing installations keep their current list until policy storage is deployed.
-    const policy = await fetchWipValuationSettings().catch(() => null);
-    const separatePages = policy?.clientDecisions.preparationLayout === "per_order";
-    const includeBom = policy?.clientDecisions.preparationBom === "include";
-    const includeOperatorLog = policy?.clientDecisions.preparationOperatorLog === "include";
-    const materials = includeBom ? await fetchProductMaterialData() : null;
-    const materialById = new Map(materials?.items.map(item => [item.id, item]) ?? []);
-    const baseProducts = selectedOrders.map(productInfo);
-    const missingTasks = [...new Set(baseProducts.filter((product): product is Product => Boolean(product && product.tasks.length === 0)).map(product => product.id))];
-    const fetchedTasks = missingTasks.length ? await fetchProductTasksByIds(missingTasks) : new Map<string, ProductTask[]>();
-    const details = baseProducts.map(product => product && product.tasks.length === 0
-      ? { ...product, tasks: fetchedTasks.get(product.id) ?? [] }
-      : product);
-    const productByOrderId = new Map(selectedOrders.map((order, index) => [order.id, details[index]]));
-    const labels = lang === "ja"
-      ? { title: "事前準備リスト", id: "受注ID", client: "取引先名", product: "製品名", number: "製品番号", qty: "数量", tasks: "作業工程", status: "準備状況" }
-      : { title: "Production Preparation List", id: "Order ID", client: "Client Name", product: "Product Name", number: "Product Number", qty: "Quantity", tasks: "Process List", status: "Preparation Status" };
-    const rows = selectedOrders.map(order => {
-      const product = productByOrderId.get(order.id);
-      const tasks = product?.tasks.filter(task => task.content.trim()).map(task => `${task.content}${task.time === "" ? "" : ` (${task.time}${lang === "ja" ? "分" : " min"})`}`).join("、") || "-";
-      const bomDetails = includeBom && product && materials ? buildBomTree(materials.bom, product.id).map(entry => {
-        const item = materialById.get(entry.row.inventoryItemId);
-        return `<div style="margin-left:${entry.depth * 10}px">${escape(item?.itemCode)} ${escape(item?.itemName)}: ${escape(entry.requiredQuantity * order.quantity)} ${escape(item?.unit)}</div>`;
-      }).join("") : "";
-      const operatorLog = includeOperatorLog ? (product?.tasks ?? []).filter(task => task.content.trim()).map(task => `<div>${escape(task.content)}<br>${lang === "ja" ? "担当 / 状態 / 実績分 / 数量" : "Operator / status / actual min / quantity"}: ____________________</div>`).join("") : "";
-      return `<tr><td class="mono">${escape(order.orderNumber)}</td><td>${escape(order.client)}</td><td>${escape(order.productName)}${product?.internalCompanyName ? `<br>${escape(product.internalCompanyName)}` : ""}</td><td class="mono">${escape(product?.productNumber ?? "-")}</td><td class="num">${escape(order.quantity)}</td><td>${escape(tasks)}</td><td>${escape(lang === "ja" ? (PROGRESS_JA[order.progress] ?? order.progress) : order.progress)}</td>${includeBom ? `<td>${bomDetails || "-"}</td>` : ""}${includeOperatorLog ? `<td>${operatorLog || "-"}</td>` : ""}</tr>`;
-    }).join("");
-    const printHtml = `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><title>${escape(labels.title)}</title><style>body{font:14px "Noto Sans JP",Arial,sans-serif;color:#172033;padding:32px}h1{font-size:24px;margin:0 0 6px;color:#1a3458}p{color:#64748b;margin:0 0 24px}.meta{display:flex;justify-content:space-between;border-bottom:2px solid #1a3458;padding-bottom:12px;margin-bottom:20px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #9ebbd0;padding:9px 8px;text-align:left;vertical-align:top}th{background:#dbeef8;font-size:12px;color:#1a3458}.num{text-align:right}.mono{font-family:ui-monospace,monospace;font-size:12px;word-break:break-all}@media print{body{padding:0}thead{display:table-header-group}${separatePages ? "tbody tr{break-after:page;page-break-after:always}tbody tr:last-child{break-after:auto;page-break-after:auto}" : ""}}</style></head><body><div class="meta"><div><h1>${escape(labels.title)}</h1><p>${escape(fromDate)} ～ ${escape(toDate)} ・ ${selectedOrders.length}${lang === "ja" ? "件" : " order(s)"}</p></div><div>${escape(new Date().toLocaleDateString(lang === "ja" ? "ja-JP" : "en-US"))}</div></div><table><thead><tr><th>${escape(labels.id)}</th><th>${escape(labels.client)}</th><th>${escape(labels.product)}</th><th>${escape(labels.number)}</th><th class="num">${escape(labels.qty)}</th><th>${escape(labels.tasks)}</th><th>${escape(labels.status)}</th>${includeBom ? `<th>BOM</th>` : ""}${includeOperatorLog ? `<th>${lang === "ja" ? "作業記録" : "Operator log"}</th>` : ""}</tr></thead><tbody>${rows}</tbody></table><script>window.onload=()=>window.print()<\/script></body></html>`;
-    if (bridge) {
-      printNative(printHtml, labels.title);
-    } else if (popup) {
-      popup.document.write(printHtml);
-      popup.document.close();
-    }
-    const printedAt = new Date().toISOString();
-    let pendingPrintOrders = selectedOrders;
-    while (pendingPrintOrders.length) {
-    const results = await Promise.allSettled(pendingPrintOrders.map(order => markPreparationPrinted(order, printedAt)));
-    const saved = results.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
-    // Keep successful updates even when one row conflicts; otherwise our own
-    // successful writes leave stale versions and cause another false conflict.
-    setOrders(previous => previous.map(order => saved.find(next => next.id === order.id) ?? order));
-    const failures = results.flatMap((result, index) => result.status === "rejected" ? [{ order: pendingPrintOrders[index], error: result.reason }] : []);
-    if (failures.length) {
-        const details = failures.map(({order, error}) => error instanceof StaleOrderError
-        ? `${order.orderNumber || order.id}: ${error.latestEditor
-          ? (lang === "ja" ? `最終更新者: ${error.latestEditor}` : `Last changed by ${error.latestEditor}`)
-          : (lang === "ja" ? "最終更新者の情報がありません" : "Latest editor username unavailable")}`
-        : `${order.orderNumber || order.id}: ${userError(error, lang)}`).join("\n");
-      if (!failures.some(({error}) => error instanceof StaleOrderError)) {
-        if (failures.some(({error}) => error?.code === "42501")) {
-          void dialog.alert((lang === "ja" ? "印刷記録の保存がデータベースの権限で拒否されました。他のユーザーによる変更ではありません。管理者に権限の確認を依頼してください。再読み込みでは解決しません。\n\n" : "Saving print status was denied by database permissions. This is not another user editing the order. Ask an administrator to check access; reloading will not fix it.\n\n") + details);
-          return;
-        }
-        const retry = await dialog.confirm((lang === "ja" ? "印刷データは作成済みですが、記録の保存に失敗しました。保存のみ再試行できます。再印刷は行いません。\n\n" : "The print was created, but saving its status failed. Retry saving only; this will not print another copy.\n\n") + details,
-          { confirmLabel: lang === "ja" ? "保存を再試行" : "Retry saving status", cancelLabel: lang === "ja" ? "後で" : "Later" });
-        if (!retry) return;
-        pendingPrintOrders = failures.map(({order}) => order);
-        continue;
-      }
-      const reload = await dialog.confirm((lang === "ja"
-        ? "印刷データは作成済みですが、一部の印刷記録を保存できませんでした。最新の受注を読み込み、変更内容を確認してから再度印刷してください。\n\n"
-        : "The print was created, but some print statuses could not be saved. Load the latest orders, review their changes, then print again.\n\n") + details,
-        { confirmLabel: lang === "ja" ? "最新の受注を読み込む" : "Load latest orders", cancelLabel: lang === "ja" ? "後で" : "Later" });
-      if (reload) {
-        try {
-          const ids = selectedOrders.map(order => order.id);
-          const latest = await fetchOrdersByIds(ids);
-          const refreshedIds = new Set(ids);
-          const latestById = new Map(latest.map(order => [order.id, order]));
-          setOrders(previous => previous.flatMap(order => refreshedIds.has(order.id) ? (latestById.has(order.id) ? [latestById.get(order.id)!] : []) : [order]));
-          setBillingOrderIds(previous => previous.filter(id => !refreshedIds.has(id) || latestById.has(id)));
-          // Preserve unsaved form edits; the refreshed search rows show server
-          // values and the next print uses those versions, without an app reload.
-          void dialog.alert(lang === "ja" ? "最新の受注を読み込みました。変更内容を確認して、事前準備印刷をもう一度実行してください。" : "Latest orders loaded. Review the updated rows, then choose Preparation Print again.");
-        } catch {
-          void dialog.alert(lang === "ja" ? "受注を読み込めませんでした。接続を確認して再試行してください。" : "Could not load the latest orders. Check the connection and retry Preparation Print.");
-        }
-      }
-    }
-    break;
-    }
-    });
-  };
 
   const productInfo = (o: OrderRecord) =>
     (o.productId ? products.find(product => product.id === o.productId) : productByKey.get(`${o.client}|${o.productName}`)) ?? null;
@@ -2804,7 +2704,7 @@ function SearchBillingPage({ orders: _orders, setOrders, clients, products, onNa
           </div>
         </div>
         <div className="billing-actions grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-5">
-          <Btn variant="ghost" size="md" className="min-w-0 w-full justify-center" disabled={billingOrderIds.length === 0 || billingAction.busy} onClick={printPreparation}><Icon name="printer" size={15} />{t("prePrepPrint", lang)}</Btn>
+          <Btn variant="ghost" size="md" className="min-w-0 w-full justify-center" disabled={billingOrderIds.length === 0 || billingAction.busy} onClick={() => onNavigate("checklist", undefined, billingOrderIds[0])}><Icon name="check-square" size={15} />{t("prePrepPrint", lang)}</Btn>
           <Btn variant="ghost" size="md" className="min-w-0 w-full justify-center" disabled={billingOrderIds.length === 0 || billingAction.busy} onClick={() => void billingAction.run(() => onNavigate("delivery-slip", "single"))}><Icon name="truck" size={15} />{t("singleSlipPrint", lang)}</Btn>
           <Btn variant="ghost" size="md" className="min-w-0 w-full justify-center" disabled={billingOrderIds.length === 0 || billingAction.busy} onClick={() => void billingAction.run(() => onNavigate("delivery-slip", "multiple"))}><Icon name="truck" size={15} />{t("multipleSlipPrint", lang)}</Btn>
           <Btn variant="action" size="md" className="min-w-0 w-full justify-center" disabled={billingOrderIds.length === 0 || billingAction.busy} onClick={() => void billingAction.run(() => onNavigate("invoice"))}><Icon name="file-invoice" size={15} />{t("invoicePrint", lang)}</Btn>
@@ -4398,124 +4298,6 @@ const [calendarLoading, setCalendarLoading] = useState(true);
 
 // ---- Page 8: Task checklist ----
 
-function ChecklistPage({ orderId, orders, setOrders, products, onNavigate, lang }: {
-  orderId: string | null; orders: OrderRecord[]; setOrders: React.Dispatch<React.SetStateAction<OrderRecord[]>>;
-  products: Product[]; onNavigate: (p: Page, mode?: DeliverySlipMode, orderId?: string) => void; lang: Lang;
-}) {
-  const { profile } = useAuth();
-  const dialog = useDialog();
-  const printAction = useBillingAction(() => { void dialog.alert(lang === "ja" ? "印刷を開始できませんでした。再試行してください。" : "Could not start printing. Please retry."); });
-  const serverOrder = orders.find(o => o.id === orderId);
-  const [draft, setDraft] = useDurableState<OrderRecord | null>(`checklist-form-${orderId}`, () => serverOrder ?? null);
-  const order = draft ?? serverOrder;
-  const product = products.find(p => p.clientName === order?.client && p.productName === order?.productName);
-
-  if (!order) {
-    return (
-      <div className="flex flex-col items-center justify-center h-full bg-[#f5f6f8]">
-        <p className="mb-4 text-slate-500">{t("orderNotFound", lang)}</p>
-        <Btn variant="primary" onClick={() => onNavigate("order-entry")}>{t("returnButton", lang)}</Btn>
-      </div>
-    );
-  }
-
-  const tasks = product?.tasks.filter(task => task.content.trim()) || [];
-  const completed = order.completedTasks || [];
-
-  const toggleTask = async (index: number) => {
-    const newCompleted = [...completed];
-    newCompleted[index] = !newCompleted[index];
-    const updated = { ...order, completedTasks: newCompleted };
-    setDraft(updated);
-    try {
-      const persisted = await saveOrderDurably(updated, profile.id, "progress");
-      setOrders(prev => prev.map(o => o.id === order.id ? persisted : o));
-      setDraft(current => current?.id === persisted.id ? { ...current, version: persisted.version } : current);
-    } catch (err) {
-      if (!(err instanceof QueuedOrderError)) void dialog.alert(saveErrorMessage(err, lang));
-    }
-  };
-
-  const handleSaveAndReturn = async () => {
-    try {
-      if (JSON.stringify(order.completedTasks) !== JSON.stringify(serverOrder?.completedTasks)) {
-        const persisted = await saveOrderDurably(order, profile.id, "progress");
-        setOrders(previous => previous.map(row => row.id === persisted.id ? persisted : row));
-      }
-      onNavigate("order-entry");
-    } catch (error) {
-      if (error instanceof QueuedOrderError) onNavigate("order-entry");
-      else void dialog.alert(saveErrorMessage(error, lang));
-    }
-  };
-
-  const productNumber = product?.productNumber || "-";
-
-  return (
-    <div className="print-document-shell flex flex-col h-full bg-white overflow-hidden" style={{ fontFamily: "'Work Sans', system-ui, sans-serif" }}>
-      <header className="print:hidden flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-[#1a3458] shrink-0 sm:px-4">
-        <div className="flex flex-wrap gap-2">
-          <button onClick={() => onNavigate("order-entry")} className="px-4 py-1.5 bg-[#e0f0ff] text-slate-800 text-sm font-600 border border-slate-300 rounded-sm hover:bg-white cursor-pointer">{t("returnButton", lang)}</button>
-          <button onClick={handleSaveAndReturn} className="px-4 py-1.5 bg-[#e0f0ff] text-slate-800 text-sm font-600 border border-slate-300 rounded-sm hover:bg-white cursor-pointer">{t("saveAndReturn", lang)}</button>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="rounded bg-emerald-100 px-3 py-1.5 text-xs font-700 text-emerald-700">{JSON.stringify(order.completedTasks) === JSON.stringify(serverOrder?.completedTasks) ? (lang === "ja" ? "同期済み" : "Synced") : (lang === "ja" ? "端末に保存済み · 未同期" : "Saved on device · not synced")}</span>
-          <button disabled={printAction.busy} onClick={() => void printAction.run(() => printBillingDocument(lang, message => dialog.alert(message)))} className="px-4 py-1.5 bg-[#e0f0ff] text-slate-800 text-sm font-600 border border-slate-300 rounded-sm hover:bg-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">{t("printButton", lang)}</button>
-        </div>
-      </header>
-
-      <div className="route-content checklist-print-content flex-1 overflow-y-auto p-3 pt-4 sm:p-4 sm:pt-5">
-        <div className="mb-6 grid grid-cols-1 gap-4 md:grid-cols-3">
-          <div className="border border-slate-400 rounded-sm flex flex-col h-full">
-            <div className="flex border-b border-slate-400">
-              <div className="w-24 bg-slate-100 px-2 py-1 text-sm font-600 border-r border-slate-400 flex items-center">{t("client", lang)}</div>
-              <div className="px-2 py-1 text-sm">{order.client}</div>
-            </div>
-            <div className="flex flex-1">
-              <div className="w-24 bg-slate-100 px-2 py-1 text-sm font-600 border-r border-slate-400 flex items-center">{t("productName", lang)}</div>
-              <div className="px-2 py-1 text-sm">{order.productName}</div>
-            </div>
-          </div>
-          <div className="border border-slate-400 rounded-sm flex flex-col h-full">
-            <div className="flex border-b border-slate-400">
-              <div className="w-24 bg-slate-100 px-2 py-1 text-sm font-600 border-r border-slate-400 flex items-center">{t("orderDateLabel", lang)}</div>
-              <div className="px-2 py-1 text-sm">{order.orderDate.replace(/-/g, "/")}</div>
-            </div>
-            <div className="flex border-b border-slate-400">
-              <div className="w-24 bg-slate-100 px-2 py-1 text-sm font-600 border-r border-slate-400 flex items-center">{t("orderNumber", lang)}</div>
-              <div className="px-2 py-1 text-sm">{order.orderNumber}</div>
-            </div>
-            <div className="flex flex-1">
-              <div className="w-24 bg-slate-100 px-2 py-1 text-sm font-600 border-r border-slate-400 flex items-center">{t("productNumber", lang)}</div>
-              <div className="px-2 py-1 text-sm">{productNumber}</div>
-            </div>
-          </div>
-          <div className="border border-slate-400 rounded-sm flex flex-col h-full">
-            <div className="flex border-b border-slate-400">
-              <div className="w-20 bg-slate-100 px-2 py-1 text-sm font-600 border-r border-slate-400 flex items-center">{t("deliveryDateLabel", lang)}</div>
-              <div className="px-2 py-1 text-sm flex-1 text-center">{order.deliveryDate.replace(/-/g, "/")}</div>
-            </div>
-            <div className="flex flex-1">
-              <div className="w-20 bg-slate-100 px-2 py-1 text-sm font-600 border-r border-slate-400 flex items-center">{t("quantity", lang)}</div>
-              <div className="px-2 py-1 text-sm flex-1 text-center">{order.quantity}</div>
-            </div>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 gap-x-8 gap-y-3 sm:grid-cols-2 lg:grid-cols-3">
-          {tasks.map((task, i) => (
-            <label key={i} className="flex items-start gap-3 py-1 cursor-pointer hover:bg-slate-50">
-              <span className="w-16 text-sm text-slate-700 shrink-0">{t("taskLabelPrefix", lang)}{i + 1}</span>
-              <input type="checkbox" checked={!!completed[i]} onChange={() => toggleTask(i)} className="w-5 h-5 accent-[#1a3458] cursor-pointer shrink-0 border-slate-400 mt-0.5" />
-              <span className="text-sm text-slate-800">{task.content}</span>
-            </label>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-}
-
 // ---- Root ----
 
 function sameRows<T extends object>(previous: T[], next: T[]): boolean {
@@ -4562,6 +4344,8 @@ export default function App({ lang, setLang }: { lang: Lang; setLang: (lang: Lan
   const activeScan = guidedBrowse ? emptyScanRouting : scanRouting;
   const [scanOpen, setScanOpen] = useState(() => storedScan.stage === "idle" && !!getOcrRecovery(profile.id));
   const [checklistOrderId, setChecklistOrderId] = useDurableState<string | null>("checklist-order", null);
+  const [instructionReturnPage, setInstructionReturnPage] = useDurableState<Page>("instruction-return-page", "order-entry");
+  const [instructionOrderIds, setInstructionOrderIds] = useDurableState<string[]>("instruction-order-ids", []);
   const [progressProductId, setProgressProductId] = useState<string | null>(null);
   // Orders ticked for the invoice and delivery slip. Held at the top level
   // because the print pages are reached by navigation, not by props from the
@@ -4750,6 +4534,10 @@ export default function App({ lang, setLang }: { lang: Lang; setLang: (lang: Lan
     const request = ++navigationRequest.current;
     if (p !== "production-progress") setProgressProductId(null);
     if (mode) setDeliveryMode(mode);
+    if (p === "checklist" && pageRef.current !== "checklist") {
+      setInstructionReturnPage(pageRef.current);
+      setInstructionOrderIds(pageRef.current === "search-billing" ? [...billingOrderIds] : orderId ? [orderId] : []);
+    }
     if (orderId) setChecklistOrderId(orderId);
     const commit = () => {
       if (request !== navigationRequest.current) return;
@@ -4980,7 +4768,7 @@ export default function App({ lang, setLang }: { lang: Lang; setLang: (lang: Lan
         {page === "delivery-slip"  && <DeliverySlipPage mode={deliveryMode} orders={dedupedOrders} clients={clients} products={products} orderIds={billingOrderIds} lang={lang} setLang={setLang} onNavigate={navigate} />}
         {page === "schedule"       && <SchedulePage orders={dedupedOrders} setOrders={setOrders} products={products} onNavigate={navigate} lang={lang} setLang={setLang} />}
         {page === "production-progress" && <ProgressBoard orders={dedupedOrders} products={products} onNavigate={navigate} lang={lang} setLang={setLang} focusOrderId={checklistOrderId ?? undefined} focusProductId={progressProductId ?? undefined} />}
-        {page === "checklist"      && <ChecklistPage key={checklistOrderId} orderId={checklistOrderId} onNavigate={navigate} orders={dedupedOrders} products={products} lang={lang} setOrders={setOrders} />}
+        {page === "checklist"      && <WorkInstructionsPage key={checklistOrderId} orderId={checklistOrderId} orderIds={instructionOrderIds} returnPage={instructionReturnPage} onNavigate={navigate} orders={dedupedOrders} lang={lang} setOrders={setOrders} />}
         {page === "inventory"       && <InventoryPage products={products} onNavigate={navigate} lang={lang} setLang={setLang} />}
         {page === "management" && profile.role === "administrator" && <ManagementPage key={managementInitialTab} initialTab={managementInitialTab} onNavigate={navigate} lang={lang} setLang={setLang} />}
         {page === "management" && profile.role !== "administrator" && <ProfilePage onNavigate={navigate} lang={lang} setLang={setLang} />}

@@ -320,12 +320,22 @@ async function fetchAllPages<T>(makeQuery: (from: number, to: number) => Promise
   }
 }
 
-// Full product row including tasks and drawing keys, for the product form only.
+// Full product row including tasks and drawing keys, for forms and work instructions.
 export async function fetchProduct(id: string): Promise<Product | null> {
   const processId = startProcess("product.open");
   const { data, error } = await traceQuery(supabase.from("products").select("*").eq("id", id).maybeSingle(), processId, "product.fetch");
   if (error) throw error;
   return data ? productFromRow(data as ProductRow) : null;
+}
+
+export async function fetchWorkInstructionProduct(order: OrderRecord): Promise<Product | null> {
+  if (order.productId) return fetchProduct(order.productId);
+  const { data, error } = await traceQuery(supabase.from("products").select("*")
+    .eq("client_name", order.client).eq("product_name", order.productName).limit(2),
+  startProcess("work_instructions.product"), "product.fetch");
+  if (error) throw error;
+  if ((data?.length ?? 0) > 1) throw new Error("Link this order to a product before opening work instructions.");
+  return data?.[0] ? productFromRow(data[0] as ProductRow) : null;
 }
 
 // Batch the preparation-print lookups: identical products can occur on many
