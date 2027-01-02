@@ -76,6 +76,14 @@ export default function ManagementPage({ onNavigate, initialTab = "users", lang,
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [actionBusy, setActionBusy] = useState(false);
+  const [pendingAccount, setPendingAccount] = useState<string | null>(null);
+  const actionLock = useRef(false);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(""), 6000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
@@ -190,8 +198,11 @@ export default function ManagementPage({ onNavigate, initialTab = "users", lang,
     }
   };
 
-  const run = async (task: () => Promise<void>, success: string) => {
-    setBusy(true);
+  const run = async (task: () => Promise<void>, success: string, accountId?: string) => {
+    if (actionLock.current) return;
+    actionLock.current = true;
+    setActionBusy(true);
+    setPendingAccount(accountId ?? null);
     setError("");
     setNotice("");
     try {
@@ -204,7 +215,9 @@ export default function ManagementPage({ onNavigate, initialTab = "users", lang,
       setError(message);
       void dialog.alert(message, { title: lang === "ja" ? "処理に失敗しました" : "Action failed", headerTone: "navy" });
     } finally {
-      setBusy(false);
+      actionLock.current = false;
+      setActionBusy(false);
+      setPendingAccount(null);
     }
   };
 
@@ -246,10 +259,11 @@ export default function ManagementPage({ onNavigate, initialTab = "users", lang,
         </PageContainer>
       </div>
 
-      <main className="page-enter flex-1 overflow-y-auto p-3 sm:p-6">
+      <main aria-busy={actionBusy} className="management-content page-enter flex-1 overflow-y-auto p-3 sm:p-6">
         <PageContainer className="space-y-4">
-          {error && <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"><span>{error}</span><button type="button" disabled={busy} onClick={() => void load(true)} className="rounded border border-red-300 bg-white px-3 py-1.5 font-700 text-red-700 hover:bg-red-100 disabled:opacity-50">{busy ? text("Checking...", "確認中…") : text("Check again", "再確認")}</button></div>}
-          {notice && <div className="motion-notice rounded border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">{notice}</div>}
+          {error && <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"><span>{error}</span><button type="button" disabled={actionBusy || busy} onClick={() => void load(true)} className="rounded border border-red-300 bg-white px-3 py-1.5 font-700 text-red-700 hover:bg-red-100 disabled:opacity-50">{busy ? text("Checking...", "確認中…") : text("Check again", "再確認")}</button></div>}
+          {notice && <div role="status" className="motion-notice flex items-center gap-3 rounded border border-emerald-200 bg-emerald-50 pl-4 pr-1 py-1 text-sm text-emerald-700"><span className="flex-1 py-2">{notice}</span><button type="button" onClick={() => setNotice("")} aria-label={text("Dismiss notification", "通知を閉じる")} className="flex min-h-11 min-w-11 items-center justify-center rounded text-xl active:bg-emerald-200">×</button></div>}
+          {actionBusy && <div role="status" aria-live="polite" className="flex items-center gap-2 text-sm font-600 text-[#1a3458]"><span aria-hidden="true" className="h-4 w-4 animate-spin rounded-full border-2 border-slate-300 border-t-[#1a3458]" />{text("Processing…", "処理中…")}</div>}
 
           {tab === "users" && (
             <div className="grid gap-5 lg:grid-cols-[360px_1fr]">
@@ -268,7 +282,7 @@ export default function ManagementPage({ onNavigate, initialTab = "users", lang,
                     <label className="block"><span className="mb-1 block text-sm font-600 text-slate-600">{text("Employee name", "従業員名")}</span><input value={displayName} onChange={e => setDisplayName(e.target.value)} placeholder={text("Operator 02", "従業員 02")} className="w-full rounded border border-slate-300 px-3 py-2.5 outline-none focus:border-[#1a3458]" /></label>
                     <label className="block"><span className="mb-1 block text-sm font-600 text-slate-600">{text("Initial password", "初期パスワード")}</span><input type="password" value={password} onChange={e => setPassword(e.target.value)} placeholder={text("Minimum 8 characters", "8文字以上")} className="w-full rounded border border-slate-300 px-3 py-2.5 outline-none focus:border-[#1a3458]" /></label>
                     <label className="block"><span className="mb-1 block text-sm font-600 text-slate-600">{text("Role", "権限")}</span><select value={role} onChange={e => setRole(e.target.value as UserRole)} className="w-full rounded border border-slate-300 px-3 py-2.5"><option value="operator">{text("Operator", "オペレーター")}</option><option value="administrator">{text("Administrator", "管理者")}</option></select></label>
-                    <button disabled={busy || username.length < 3 || password.length < 8} onClick={createUser} className="w-full rounded bg-[#1a3458] px-4 py-3 font-700 text-white disabled:cursor-not-allowed disabled:opacity-40">{text("Create account", "アカウントを作成")}</button>
+                    <button disabled={actionBusy || busy || username.length < 3 || password.length < 8} onClick={createUser} className="w-full rounded bg-[#1a3458] px-4 py-3 font-700 text-white disabled:cursor-not-allowed disabled:opacity-40">{text("Create account", "アカウントを作成")}</button>
                   </div>
                 )}
               </section>
@@ -292,12 +306,12 @@ export default function ManagementPage({ onNavigate, initialTab = "users", lang,
                       <label className="block text-xs font-600 text-slate-400">
                         {text("Role", "権限")}
                         {profile.role === "administrator" && user.id !== profile.id ? (
-                          <select value={user.role} onChange={e => void run(() => updateManagedUser({ userId: user.id, role: e.target.value as UserRole }), text("Role updated.", "権限を更新しました。"))} className="mt-1.5 w-full rounded border border-slate-300 bg-white px-3 py-2 text-sm font-500 normal-case text-slate-700"><option value="operator">{text("Operator", "オペレーター")}</option><option value="administrator">{text("Administrator", "管理者")}</option></select>
+                          <select disabled={actionBusy || busy} value={user.role} onChange={e => void run(() => updateManagedUser({ userId: user.id, role: e.target.value as UserRole }), text("Role updated.", "権限を更新しました。"))} className="mt-1.5 w-full rounded border border-slate-300 bg-white px-3 py-2 text-sm font-500 normal-case text-slate-700"><option value="operator">{text("Operator", "オペレーター")}</option><option value="administrator">{text("Administrator", "管理者")}</option></select>
                         ) : <span className="mt-1 block text-sm font-500 normal-case text-slate-700 capitalize">{text(user.role, user.role === "administrator" ? "管理者" : "オペレーター")}</span>}
                       </label>
                       <div className="grid grid-cols-1 gap-2 min-[380px]:grid-cols-2">
-                        <button disabled={profile.role !== "administrator" && user.role !== "operator"} onClick={() => setResetTarget(user)} className="rounded border border-slate-300 px-3 py-2 text-sm font-600 hover:bg-slate-50 disabled:opacity-30">{text("Reset password", "パスワードを再設定")}</button>
-                        {profile.role === "administrator" && user.id !== profile.id && <button onClick={() => void run(() => updateManagedUser({ userId: user.id, active: !user.active }), user.active ? text("Account disabled.", "アカウントを無効にしました。") : text("Account activated.", "アカウントを有効にしました。"))} className="rounded border border-slate-300 px-3 py-2 text-sm font-600 hover:bg-slate-50">{user.active ? text("Disable", "無効化") : text("Activate", "有効化")}</button>}
+                        <button disabled={actionBusy || busy || profile.role !== "administrator" && user.role !== "operator"} onClick={() => setResetTarget(user)} className="rounded border border-slate-300 px-3 py-2 text-sm font-600 hover:bg-slate-50 disabled:opacity-30">{text("Reset password", "パスワードを再設定")}</button>
+                        {profile.role === "administrator" && user.id !== profile.id && <button disabled={actionBusy || busy} onClick={() => void run(() => updateManagedUser({ userId: user.id, active: !user.active }), user.active ? text("Account disabled.", "アカウントを無効にしました。") : text("Account activated.", "アカウントを有効にしました。"), user.id)} className="rounded border border-slate-300 px-3 py-2 text-sm font-600 hover:bg-slate-50">{pendingAccount === user.id ? text("Updating…", "更新中…") : user.active ? text("Disable", "無効化") : text("Activate", "有効化")}</button>}
                       </div>
                     </article>
                   ))}
@@ -312,11 +326,11 @@ export default function ManagementPage({ onNavigate, initialTab = "users", lang,
                           <td className="px-5 py-4"><p className="font-700 text-slate-800">{user.displayName}</p><p className="font-mono text-xs text-slate-500">@{user.username}</p></td>
                           <td className="px-4 py-4">
                             {profile.role === "administrator" && user.id !== profile.id ? (
-                              <select value={user.role} onChange={e => void run(() => updateManagedUser({ userId: user.id, role: e.target.value as UserRole }), text("Role updated.", "権限を更新しました。"))} className="rounded border border-slate-300 px-2 py-1.5"><option value="operator">{text("Operator", "オペレーター")}</option><option value="administrator">{text("Administrator", "管理者")}</option></select>
+                              <select disabled={actionBusy || busy} value={user.role} onChange={e => void run(() => updateManagedUser({ userId: user.id, role: e.target.value as UserRole }), text("Role updated.", "権限を更新しました。"))} className="rounded border border-slate-300 px-2 py-1.5"><option value="operator">{text("Operator", "オペレーター")}</option><option value="administrator">{text("Administrator", "管理者")}</option></select>
                             ) : <span className="capitalize">{text(user.role, user.role === "administrator" ? "管理者" : "オペレーター")}</span>}
                           </td>
                           <td className="px-4 py-4"><span className={`rounded-full px-2.5 py-1 text-xs font-700 ${user.active ? "bg-emerald-100 text-emerald-700" : "bg-slate-200 text-slate-600"}`}>{user.active ? text("Active", "有効") : text("Inactive", "無効")}</span></td>
-                          <td className="px-5 py-4"><div className="flex justify-end gap-2"><button disabled={profile.role !== "administrator" && user.role !== "operator"} onClick={() => setResetTarget(user)} className="rounded border border-slate-300 px-3 py-1.5 font-600 hover:bg-slate-50 disabled:opacity-30">{text("Reset password", "パスワードを再設定")}</button>{profile.role === "administrator" && user.id !== profile.id && <button onClick={() => void run(() => updateManagedUser({ userId: user.id, active: !user.active }), user.active ? text("Account disabled.", "アカウントを無効にしました。") : text("Account activated.", "アカウントを有効にしました。"))} className="rounded border border-slate-300 px-3 py-1.5 font-600 hover:bg-slate-50">{user.active ? text("Disable", "無効化") : text("Activate", "有効化")}</button>}</div></td>
+                          <td className="px-5 py-4"><div className="flex justify-end gap-2"><button disabled={actionBusy || busy || profile.role !== "administrator" && user.role !== "operator"} onClick={() => setResetTarget(user)} className="rounded border border-slate-300 px-3 py-1.5 font-600 hover:bg-slate-50 disabled:opacity-30">{text("Reset password", "パスワードを再設定")}</button>{profile.role === "administrator" && user.id !== profile.id && <button disabled={actionBusy || busy} onClick={() => void run(() => updateManagedUser({ userId: user.id, active: !user.active }), user.active ? text("Account disabled.", "アカウントを無効にしました。") : text("Account activated.", "アカウントを有効にしました。"), user.id)} className="rounded border border-slate-300 px-3 py-1.5 font-600 hover:bg-slate-50">{pendingAccount === user.id ? text("Updating…", "更新中…") : user.active ? text("Disable", "無効化") : text("Activate", "有効化")}</button>}</div></td>
                         </tr>
                       ))}
                     </tbody>
@@ -343,7 +357,7 @@ export default function ManagementPage({ onNavigate, initialTab = "users", lang,
                   {busy && logs.length === 0 && [0, 1, 2].map(row => <article key={`loading-audit-${row}`} aria-hidden="true" className="space-y-3 p-4"><div className="flex items-center justify-between"><div><div className="skeleton-block h-4 w-24" /><div className="skeleton-block mt-2 h-3 w-32" /></div><div className="skeleton-block h-6 w-20" /></div><div className="skeleton-block h-12 w-full" /><div className="ml-auto skeleton-block h-8 w-20" /></article>)}
                   {filteredLogs.map(log => {
                     const undoable = isUndoableAuditLog(log);
-                    return <article key={log.id} className="space-y-3 p-4"><div className="flex items-start justify-between gap-3"><div><p className="font-700 text-slate-800">@{log.username}</p><p className="text-xs text-slate-500">{new Date(log.createdAt).toLocaleString(lang === "ja" ? "ja-JP" : undefined)}</p></div><span className="rounded bg-slate-100 px-2 py-1 text-xs font-700 text-slate-600">{(lang === "ja" ? ACTION_LABELS_JA[log.action] : ACTION_LABELS[log.action]) ?? log.action}</span></div><div className="rounded bg-slate-50 p-3"><p className="text-xs font-600 text-slate-400">{lang === "ja" ? ENTITY_LABELS_JA[log.entity] ?? "データ" : log.entity}</p><p className="mt-1 font-mono text-xs text-slate-600" title={log.id}>{text("Audit", "監査")} #{shortAuditId(log.id)}</p><p className="mt-1 break-all font-mono text-xs text-slate-500" title={auditRecordLabel(log)}>{text("Record", "対象")} #{shortAuditId(auditRecordLabel(log))}</p></div><div className="flex justify-end">{log.undoneAt ? <span className="text-xs font-700 text-emerald-700">{text("Undone", "取り消し済み")}</span> : undoable ? <button disabled={busy} onClick={() => { void dialog.confirm(text("Undo this data change?", "このデータ変更を取り消しますか？"), { tone: "danger" }).then(ok => { if (ok) void run(() => undoAuditLog(log.id), text("Activity was undone.", "操作を取り消しました。")); }); }} className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-700 text-amber-800 hover:bg-amber-100">{text("Undo", "元に戻す")}</button> : <span className="text-xs text-slate-400">{text("View only", "表示のみ")}</span>}</div></article>;
+                    return <article key={log.id} className="space-y-3 p-4"><div className="flex items-start justify-between gap-3"><div><p className="font-700 text-slate-800">@{log.username}</p><p className="text-xs text-slate-500">{new Date(log.createdAt).toLocaleString(lang === "ja" ? "ja-JP" : undefined)}</p></div><span className="rounded bg-slate-100 px-2 py-1 text-xs font-700 text-slate-600">{(lang === "ja" ? ACTION_LABELS_JA[log.action] : ACTION_LABELS[log.action]) ?? log.action}</span></div><div className="rounded bg-slate-50 p-3"><p className="text-xs font-600 text-slate-400">{lang === "ja" ? ENTITY_LABELS_JA[log.entity] ?? "データ" : log.entity}</p><p className="mt-1 font-mono text-xs text-slate-600" title={log.id}>{text("Audit", "監査")} #{shortAuditId(log.id)}</p><p className="mt-1 break-all font-mono text-xs text-slate-500" title={auditRecordLabel(log)}>{text("Record", "対象")} #{shortAuditId(auditRecordLabel(log))}</p></div><div className="flex justify-end">{log.undoneAt ? <span className="text-xs font-700 text-emerald-700">{text("Undone", "取り消し済み")}</span> : undoable ? <button disabled={actionBusy || busy} onClick={() => { void dialog.confirm(text("Undo this data change?", "このデータ変更を取り消しますか？"), { tone: "danger" }).then(ok => { if (ok) void run(() => undoAuditLog(log.id), text("Activity was undone.", "操作を取り消しました。")); }); }} className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-700 text-amber-800 hover:bg-amber-100">{text("Undo", "元に戻す")}</button> : <span className="text-xs text-slate-400">{text("View only", "表示のみ")}</span>}</div></article>;
                   })}
                 </div>}
                 {isWide && <div className="overflow-x-auto">
@@ -361,12 +375,12 @@ export default function ManagementPage({ onNavigate, initialTab = "users", lang,
                       {busy && logs.length === 0 && [0, 1, 2].map(row => <tr key={`loading-audit-row-${row}`} aria-hidden="true"><td className="px-5 py-4"><div className="skeleton-block h-3 w-28" /></td><td className="px-4 py-4"><div className="skeleton-block h-4 w-20" /></td><td className="px-4 py-4"><div className="skeleton-block h-4 w-24" /><div className="skeleton-block mt-2 h-3 w-16" /></td><td className="px-4 py-4"><div className="skeleton-block h-3 w-28" /></td><td className="px-5 py-4"><div className="ml-auto skeleton-block h-8 w-16" /></td></tr>)}
                       {filteredLogs.map(log => {
                         const undoable = isUndoableAuditLog(log);
-                        return <tr key={log.id} className="align-top hover:bg-slate-50"><td className="whitespace-nowrap px-5 py-4 text-xs text-slate-500">{new Date(log.createdAt).toLocaleString(lang === "ja" ? "ja-JP" : undefined)}</td><td className="px-4 py-4 font-700">@{log.username}</td><td className="px-4 py-4"><span className="font-600">{(lang === "ja" ? ACTION_LABELS_JA[log.action] : ACTION_LABELS[log.action]) ?? log.action}</span><p className="text-xs text-slate-500">{lang === "ja" ? ENTITY_LABELS_JA[log.entity] ?? "データ" : log.entity}</p></td><td className="max-w-xs px-4 py-4 font-mono text-xs text-slate-500"><span title={log.id}>{text("Audit", "監査")} #{shortAuditId(log.id)}</span><br /><span title={auditRecordLabel(log)}>{text("Record", "対象")} #{shortAuditId(auditRecordLabel(log))}</span></td><td className="px-5 py-4 text-right">{log.undoneAt ? <span className="text-xs font-700 text-emerald-700">{text("Undone", "取り消し済み")}</span> : undoable ? <button disabled={busy} onClick={() => { void dialog.confirm(text("Undo this data change?", "このデータ変更を取り消しますか？"), { tone: "danger" }).then(ok => { if (ok) void run(() => undoAuditLog(log.id), text("Activity was undone.", "操作を取り消しました。")); }); }} className="rounded border border-amber-300 bg-amber-50 px-3 py-1.5 font-700 text-amber-800 hover:bg-amber-100">{text("Undo", "元に戻す")}</button> : <span className="text-xs text-slate-400">{text("View only", "表示のみ")}</span>}</td></tr>;
+                        return <tr key={log.id} className="align-top hover:bg-slate-50"><td className="whitespace-nowrap px-5 py-4 text-xs text-slate-500">{new Date(log.createdAt).toLocaleString(lang === "ja" ? "ja-JP" : undefined)}</td><td className="px-4 py-4 font-700">@{log.username}</td><td className="px-4 py-4"><span className="font-600">{(lang === "ja" ? ACTION_LABELS_JA[log.action] : ACTION_LABELS[log.action]) ?? log.action}</span><p className="text-xs text-slate-500">{lang === "ja" ? ENTITY_LABELS_JA[log.entity] ?? "データ" : log.entity}</p></td><td className="max-w-xs px-4 py-4 font-mono text-xs text-slate-500"><span title={log.id}>{text("Audit", "監査")} #{shortAuditId(log.id)}</span><br /><span title={auditRecordLabel(log)}>{text("Record", "対象")} #{shortAuditId(auditRecordLabel(log))}</span></td><td className="px-5 py-4 text-right">{log.undoneAt ? <span className="text-xs font-700 text-emerald-700">{text("Undone", "取り消し済み")}</span> : undoable ? <button disabled={actionBusy || busy} onClick={() => { void dialog.confirm(text("Undo this data change?", "このデータ変更を取り消しますか？"), { tone: "danger" }).then(ok => { if (ok) void run(() => undoAuditLog(log.id), text("Activity was undone.", "操作を取り消しました。")); }); }} className="rounded border border-amber-300 bg-amber-50 px-3 py-1.5 font-700 text-amber-800 hover:bg-amber-100">{text("Undo", "元に戻す")}</button> : <span className="text-xs text-slate-400">{text("View only", "表示のみ")}</span>}</td></tr>;
                       })}
                     </tbody>
                   </table>
                 </div>}
-                {auditTotal > auditPageSize && <div className="flex items-center justify-between gap-3 border-t border-slate-200 px-4 py-3 text-sm"><span className="text-slate-500">{text(`Page ${auditPage + 1} of ${auditPageCount}`, `${auditPageCount}ページ中 ${auditPage + 1}ページ`)}</span><div className="flex gap-2"><button type="button" disabled={busy || auditPage === 0} onClick={() => setAuditPage(page => Math.max(0, page - 1))} className="rounded border border-slate-300 bg-white px-3 py-1.5 font-700 text-slate-700 disabled:opacity-40">{text("Previous", "前へ")}</button><button type="button" disabled={busy || auditPage + 1 >= auditPageCount} onClick={() => setAuditPage(page => Math.min(auditPageCount - 1, page + 1))} className="rounded border border-slate-300 bg-white px-3 py-1.5 font-700 text-slate-700 disabled:opacity-40">{text("Next", "次へ")}</button></div></div>}
+                {auditTotal > auditPageSize && <div className="flex items-center justify-between gap-3 border-t border-slate-200 px-4 py-3 text-sm"><span className="text-slate-500">{text(`Page ${auditPage + 1} of ${auditPageCount}`, `${auditPageCount}ページ中 ${auditPage + 1}ページ`)}</span><div className="flex gap-2"><button type="button" disabled={actionBusy || busy || auditPage === 0} onClick={() => setAuditPage(page => Math.max(0, page - 1))} className="rounded border border-slate-300 bg-white px-3 py-1.5 font-700 text-slate-700 disabled:opacity-40">{text("Previous", "前へ")}</button><button type="button" disabled={actionBusy || busy || auditPage + 1 >= auditPageCount} onClick={() => setAuditPage(page => Math.min(auditPageCount - 1, page + 1))} className="rounded border border-slate-300 bg-white px-3 py-1.5 font-700 text-slate-700 disabled:opacity-40">{text("Next", "次へ")}</button></div></div>}
               </section>
           )}
         </PageContainer>
@@ -374,11 +388,11 @@ export default function ManagementPage({ onNavigate, initialTab = "users", lang,
 
       {resetTarget && (
         <div className="popup-backdrop fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/45 p-2 pt-4 sm:items-center sm:p-4">
-          <div className="popup-panel w-full max-w-md rounded-lg bg-white p-4 shadow-2xl sm:p-6">
+          <div className="management-content popup-panel w-full max-w-md rounded-lg bg-white p-4 shadow-2xl sm:p-6">
             <h2 className="text-xl font-700 text-[#1a3458]">{text("Reset operator password", "オペレーターのパスワードを再設定")}</h2>
             <p className="mt-1 text-sm text-slate-500">{text(`Set a new password for @${resetTarget.username}.`, `@${resetTarget.username} の新しいパスワードを設定します。`)}</p>
             <input type="password" value={resetPassword} onChange={e => setResetPassword(e.target.value)} className="mt-5 w-full rounded border border-slate-300 px-3 py-2.5" />
-            <div className="mt-5 flex justify-end gap-2"><button onClick={() => setResetTarget(null)} className="rounded border border-slate-300 px-4 py-2">{text("Cancel", "キャンセル")}</button><button disabled={busy || resetPassword.length < 8} onClick={submitReset} className="rounded bg-[#1a3458] px-4 py-2 font-700 text-white disabled:opacity-40">{text("Update password", "パスワードを更新")}</button></div>
+            <div className="mt-5 flex justify-end gap-2"><button disabled={actionBusy} onClick={() => setResetTarget(null)} className="rounded border border-slate-300 px-4 py-2">{text("Cancel", "キャンセル")}</button><button disabled={actionBusy || busy || resetPassword.length < 8} onClick={submitReset} className="rounded bg-[#1a3458] px-4 py-2 font-700 text-white disabled:opacity-40">{actionBusy ? text("Updating…", "更新中…") : text("Update password", "パスワードを更新")}</button></div>
           </div>
         </div>
       )}

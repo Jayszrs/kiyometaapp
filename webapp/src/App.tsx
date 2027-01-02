@@ -633,7 +633,7 @@ function AppShell({ children, onNavigate, showBack = false, backTarget = "home" 
           <UserMenuButton onNavigate={onNavigate} lang={lang ?? "ja"} />
         </div>
       </header>
-      <div className="flex-1 overflow-hidden min-h-0 flex flex-col">
+      <div className="app-shell-body flex-1 overflow-hidden min-h-0 flex flex-col">
         {children}
       </div>
     </div>
