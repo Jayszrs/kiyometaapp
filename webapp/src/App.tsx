@@ -1,6 +1,13 @@
 import { createPortal } from "react-dom";
 import { useDeviceBackup } from "./components/DeviceBackup";
 import WorkInstructionsPage from "./WorkInstructionsPage";
+import ItemSlipPage from "./ItemSlipPage";
+import CapacityMatrix from "./components/CapacityMatrix";
+import WorkCalendarSettings from "./components/WorkCalendarSettings";
+import { capacityByDate, defaultWorkCalendar, isWorkingDate, type WorkCalendar } from "./lib/calendarCapacity";
+import { companyProfile } from "./lib/companyProfile";
+import { invoiceSelectionIssue } from "./lib/billingDocuments";
+import { useBillingOrders } from "./lib/useBillingOrders";
 import { createContext, lazy, Suspense, useContext, useState, useMemo, useEffect, useRef, useTransition } from "react";
 import { useAuth, useCanDelete } from "./lib/auth";
 import { fetchMasterPage, fetchClientsPage, fetchProductsPage, fetchOrdersPage, fetchOrdersForRange, fetchOrderStatusCounts, fetchProduct, fetchOrdersByIds, deleteOrder, upsertClient, deleteClient, upsertProduct, deleteProduct, signProductDrawings, validateDrawingFile } from "./lib/db";
@@ -66,6 +73,7 @@ type Page =
   | "client-master"
   | "product-master"
   | "delivery-slip"
+  | "item-slip"
   | "schedule"
   | "checklist"
   | "inventory"
@@ -2346,7 +2354,7 @@ function SearchBillingPage({ orders: _orders, setOrders, clients, products, onNa
   // here rather than in the print pages so the documents reflect what the
   // operator actually ticked, and so returning here shows the same selection.
   const canDelete = useCanDelete();
-  const isBillable = (o: OrderRecord) => o.progress !== PROGRESS_CANCELLED && o.orderAmount > 0;
+  const isBillable = (o: OrderRecord) => o.progress !== PROGRESS_CANCELLED;
   const toggleBillable = (o: OrderRecord) => {
     if (!isBillable(o)) return;
     setBillingOrderIds(prev => prev.includes(o.id) ? prev.filter(id => id !== o.id) : [...prev, o.id]);
@@ -2430,6 +2438,19 @@ function SearchBillingPage({ orders: _orders, setOrders, clients, products, onNa
   };
 
   const selectedOrders = useMemo(() => [...selectedOrdersData].sort((a, b) => a.deliveryDate.localeCompare(b.deliveryDate)), [selectedOrdersData]);
+  const openInvoice = async () => {
+    // Re-fetch the complete selection before navigation. Filters can hide
+    // already-selected rows, and the startup order cache is paginated.
+    const latest = await fetchOrdersByIds(billingOrderIds);
+    const issue = invoiceSelectionIssue(latest, billingOrderIds);
+    if (issue) {
+      await dialog.alert(issue === "mixed"
+        ? (lang === "ja" ? "取引先が異なる受注は同じ請求書にまとめられません。取引先ごとに選択してください。" : "Select orders from one client per invoice.")
+        : (lang === "ja" ? "選択した受注を確認してください。取消済み・金額0・取得できない受注は請求できません。" : "Check the selection. Cancelled, zero-value, or unavailable orders cannot be invoiced."));
+      return;
+    }
+    onNavigate("invoice");
+  };
 
   // Excel and CSV both treat a leading =, +, - or @ as a formula, so a product
   // named "=SUM(A1)" executes when the file is opened. Prefixing with an
@@ -2568,7 +2589,7 @@ function SearchBillingPage({ orders: _orders, setOrders, clients, products, onNa
                     disabled={!isBillable(o)}
                     onClick={e => e.stopPropagation()}
                     onChange={() => toggleBillable(o)}
-                    title={isBillable(o) ? (lang === "ja" ? "請求・出荷伝票に含める" : "Include in the invoice and delivery slip") : (lang === "ja" ? "キャンセル済みまたは金額が 0 の受注は選べません" : "Cancelled orders and zero-value orders cannot be billed")}
+                    title={isBillable(o) ? (lang === "ja" ? "帳票の対象に選択" : "Select for documents") : (lang === "ja" ? "キャンセル済みの受注は選べません" : "Cancelled orders cannot be selected")}
                     aria-label={o.orderNumber}
                     className="w-4 h-4 accent-[#1a3458] cursor-pointer shrink-0 disabled:cursor-not-allowed disabled:opacity-40"
                   />
@@ -2729,11 +2750,12 @@ function SearchBillingPage({ orders: _orders, setOrders, clients, products, onNa
             )}
           </div>
         </div>
-        <div className="billing-actions grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-5">
+        <div className="billing-actions grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
+          <Btn variant="ghost" size="md" className="min-w-0 w-full justify-center" disabled={billingOrderIds.length === 0 || billingAction.busy} onClick={() => onNavigate("item-slip")}><Icon name="file-text" size={15} />{lang === "ja" ? "現品票印刷" : "Item Slip Print"}</Btn>
           <Btn variant="ghost" size="md" className="min-w-0 w-full justify-center" disabled={billingOrderIds.length === 0 || billingAction.busy} onClick={() => onNavigate("checklist", undefined, billingOrderIds[0])}><Icon name="check-square" size={15} />{t("prePrepPrint", lang)}</Btn>
           <Btn variant="ghost" size="md" className="min-w-0 w-full justify-center" disabled={billingOrderIds.length === 0 || billingAction.busy} onClick={() => void billingAction.run(() => onNavigate("delivery-slip", "single"))}><Icon name="truck" size={15} />{t("singleSlipPrint", lang)}</Btn>
           <Btn variant="ghost" size="md" className="min-w-0 w-full justify-center" disabled={billingOrderIds.length === 0 || billingAction.busy} onClick={() => void billingAction.run(() => onNavigate("delivery-slip", "multiple"))}><Icon name="truck" size={15} />{t("multipleSlipPrint", lang)}</Btn>
-          <Btn variant="action" size="md" className="min-w-0 w-full justify-center" disabled={billingOrderIds.length === 0 || billingAction.busy} onClick={() => void billingAction.run(() => onNavigate("invoice"))}><Icon name="file-invoice" size={15} />{t("invoicePrint", lang)}</Btn>
+          <Btn variant="action" size="md" className="min-w-0 w-full justify-center" disabled={billingOrderIds.length === 0 || billingAction.busy} onClick={() => void billingAction.run(openInvoice)}><Icon name="file-invoice" size={15} />{t("invoicePrint", lang)}</Btn>
           <Btn variant="ghost" size="md" className="min-w-0 w-full justify-center" disabled={billingOrderIds.length === 0 || billingAction.busy} onClick={() => void billingAction.run(downloadCsv)}><Icon name="file-text" size={15} />{t("csvCreate", lang)}</Btn>
         </div>
       </footer>
@@ -2743,13 +2765,14 @@ function SearchBillingPage({ orders: _orders, setOrders, clients, products, onNa
 
 // ---- Page 3: Invoice ----
 
-function InvoicePage({ orders, clients, orderIds, lang, setLang, onNavigate }: {
+function InvoicePage({ orders: _orders, clients: _clients, orderIds, lang, setLang, onNavigate }: {
   orders: OrderRecord[]; clients: Client[]; orderIds: string[]; lang: Lang; setLang: (l: Lang) => void; onNavigate: (p: Page, mode?: DeliverySlipMode, orderId?: string) => void;
 }) {
   const [currentPage, setCurrentPage] = useState(1);
   const dialog = useDialog();
   const printAction = useBillingAction(() => { void dialog.alert(lang === "ja" ? "印刷を開始できませんでした。再試行してください。" : "Could not start printing. Please retry."); });
   const pageSize = 15;
+  const loaded = useBillingOrders(orderIds);
   // The previous version pinned these to 2025-11-01 and 2025-12-01, so every
   // invoice printed carried a stale billing date and deadline. They start on the
   // real current day, and the deadline is a month out unless typed.
@@ -2769,15 +2792,38 @@ function InvoicePage({ orders, clients, orderIds, lang, setLang, onNavigate }: {
   // printed an invoice for whichever three rows happened to sort first and
   // billed them to whichever client was alphabetically first. Sending that to
   // a customer is worse than printing nothing.
-  const items = useMemo(
-    () => (orderIds.length > 0 ? orderIds.map(id => orders.find(o => o.id === id)).filter((o): o is OrderRecord => !!o) : []),
-    [orderIds, orders],
-  );
+  const items = loaded.rows;
   const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
   const visiblePage = Math.min(currentPage, totalPages);
   const clientName = items[0]?.client ?? "";
-  const client = clients.find(c => c.name === clientName);
-  const mixedClients = new Set(items.map(o => o.client)).size > 1;
+  const [client, setClient] = useState<Client | null>(null);
+  const [clientReady, setClientReady] = useState(false);
+  useEffect(() => {
+    let active = true;
+    setClient(null); setClientReady(false);
+    if (!clientName) return;
+    void fetchClientsPage({ search: clientName, pageSize: 100 }).then(result => {
+      if (!active) return;
+      const matches = result.rows.filter(row => row.name === clientName);
+      setClient(matches.length === 1 ? matches[0] : null); setClientReady(true);
+    }).catch(() => { if (active) setClientReady(true); });
+    return () => { active = false; };
+  }, [clientName]);
+  const issue = invoiceSelectionIssue(items, orderIds);
+  const mixedClients = issue === "mixed";
+  const canPrintInvoice = !loaded.loading && !loaded.error && !issue && clientReady && Boolean(client);
+  const printInvoice = async () => {
+    if (!canPrintInvoice) return;
+    const latest = await fetchOrdersByIds(orderIds);
+    const latestIssue = invoiceSelectionIssue(latest, orderIds);
+    const changed = items.some(order => JSON.stringify(order) !== JSON.stringify(latest.find(row => row.id === order.id)));
+    if (latestIssue || changed) {
+      loaded.retry();
+      await dialog.alert(lang === "ja" ? "受注内容が変更されました。更新された請求書を確認してください。" : "Order details changed. Review the updated invoice before printing.");
+      return;
+    }
+    await printBillingDocument(lang, message => dialog.alert(message));
+  };
   const subtotal = items.reduce((s, o) => s + o.orderAmount, 0);
   const tax = Math.round(subtotal * invoiceTaxPercent / 100);
   const billed = subtotal + tax;
@@ -2822,10 +2868,10 @@ function InvoicePage({ orders, clients, orderIds, lang, setLang, onNavigate }: {
         <span className="text-sm text-slate-500 font-mono">{t("pageOf", lang).replace("{c}", String(visiblePage)).replace("{t}", String(totalPages))}</span>
         <Btn variant="outline" size="sm" disabled={visiblePage >= totalPages} onClick={() => setCurrentPage(Math.min(totalPages, visiblePage + 1))}>{t("nextPage", lang)}<Icon name="chevron-right" size={14} /></Btn>
         <div className="flex-1" />
-        <Btn variant="primary" size="sm" onClick={() => void printAction.run(() => printBillingDocument(lang, message => dialog.alert(message)))} disabled={items.length === 0 || printAction.busy}><Icon name="printer" size={15} />{t("printButton", lang)}</Btn>
+        <Btn variant="primary" size="sm" onClick={() => { if (canPrintInvoice) void printAction.run(printInvoice); }} disabled={!canPrintInvoice || printAction.busy}><Icon name="printer" size={15} />{t("printButton", lang)}</Btn>
       </div>
       <div className="route-content billing-print-viewport flex-1 overflow-y-auto flex justify-center bg-slate-300 p-2 sm:p-8">
-        <div className="billing-document w-full max-w-2xl overflow-x-auto bg-white p-4 shadow-md sm:p-10">
+        <div className={`billing-document w-full max-w-2xl overflow-x-auto bg-white p-4 shadow-md sm:p-10 ${canPrintInvoice ? "" : "invoice-blocked"}`}>
           <div className="text-center mb-8">
             <h2 className="text-3xl font-700 text-slate-800 inline-block pb-2 border-b-2 border-slate-800">{t("invoiceTitle", lang)}</h2>
           </div>
@@ -2845,11 +2891,21 @@ function InvoicePage({ orders, clients, orderIds, lang, setLang, onNavigate }: {
             </div>
           ) : null}
 
+          {loaded.loading && <p role="status" className="mb-4 print:hidden">{lang === "ja" ? "受注を読み込み中…" : "Loading selected orders…"}</p>}
+          {!loaded.loading && (loaded.error || (issue && issue !== "mixed" && issue !== "empty") || (clientReady && !client)) && <div role="alert" className="mb-4 rounded border border-red-300 bg-red-50 p-3 print:hidden">{lang === "ja" ? "受注と取引先の情報を確認できません。請求検索に戻って選び直してください。" : "Could not confirm the selected orders and client. Return to Search & billing and select them again."}</div>}
+
           <div className="mb-8 flex flex-col items-start justify-between gap-6 sm:flex-row">
             <div className="flex-1 min-w-0">
               <div className="border-2 border-slate-300 rounded-sm px-4 py-3">
                 <p className="text-lg font-700 text-slate-800 leading-snug">{clientName}{lang === "ja" ? " 御中" : ""}</p>
-                <p className="text-sm text-slate-500 mt-2 pt-2 border-t border-dashed border-slate-200">{client?.address}</p>
+                <p className="text-sm text-slate-500 mt-2 pt-2 border-t border-dashed border-slate-200">{client?.postalCode ? `〒${client.postalCode.replace(/^〒\s*/, "")}` : ""}</p>
+                <p className="text-sm text-slate-500">{client?.address}</p>
+              </div>
+              <div className="mt-4 rounded border border-slate-200 px-4 py-3 text-sm">
+                <p className="mb-1 text-xs font-600 text-slate-500">{lang === "ja" ? "振込先" : "Bank transfer"}</p>
+                <p>{companyProfile.bank} {companyProfile.branch}</p>
+                <p>{companyProfile.accountType} {companyProfile.accountNumber}</p>
+                <p>{companyProfile.accountName}</p>
               </div>
               <div className="mt-4 bg-blue-50 border border-blue-100 rounded-sm px-4 py-2.5">
                 <p className="text-base font-600 text-slate-800">{t("subjectPrefix", lang)} {subject}</p>
@@ -2858,8 +2914,11 @@ function InvoicePage({ orders, clients, orderIds, lang, setLang, onNavigate }: {
 
             <div className="invoice-sender w-full min-w-0 relative sm:w-[45%] sm:shrink-0">
               <div className="border border-slate-300 rounded-sm px-4 py-3 text-right">
-                <p className="text-base font-700 text-[#1a3458] break-words leading-snug">{t("sendersCompany", lang)}</p>
-                <p className="text-xs text-slate-600 mt-1 break-all leading-relaxed">kiyometaGoGo@kiyometa.onmicrosoft.com</p>
+                <p className="text-base font-700 text-[#1a3458] break-words leading-snug">{companyProfile.name}</p>
+                <p className="mt-2 text-sm">〒{companyProfile.postalCode}</p>
+                <p className="text-sm">{companyProfile.address}</p>
+                <p className="mt-1 text-sm">TEL: {companyProfile.phone}</p>
+                <p className="text-xs">{lang === "ja" ? "登録番号" : "Registration No."}: {companyProfile.invoiceRegistration}</p>
               </div>
               <div className="mt-3 space-y-2">
                 <div>
@@ -4034,7 +4093,15 @@ function SchedulePage({ orders: _orders, setOrders, products, onNavigate, lang, 
   const { profile } = useAuth();
   const dialog = useDialog();
   const [currentDate, setCurrentDate] = useState(() => dateFromISO(todayJST()));
-  const [headcount, setHeadcount] = useState(3);
+  const [headcount, setHeadcount] = useDurableState("schedule-headcount", 3);
+  const [workCalendar, setWorkCalendar] = useDurableState<WorkCalendar>("schedule-work-calendar", defaultWorkCalendar);
+  const [capacityToday, setCapacityToday] = useState(todayJST());
+  const [calendarError, setCalendarError] = useState(false);
+  const [calendarAttempt, setCalendarAttempt] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(() => setCapacityToday(todayJST()), 60000);
+    return () => window.clearInterval(timer);
+  }, []);
   const [selectedId, setSelectedId] = useDurableState<string | null>("schedule-selection", null);
   const [viewMode, setViewMode] = useState<"1W" | "2W" | "3W" | "6W">("6W");
   const [statusFilter, setStatusFilter] = useState<Record<string, boolean>>(
@@ -4057,13 +4124,18 @@ const [calendarLoading, setCalendarLoading] = useState(true);
   useEffect(() => {
     const controller = new AbortController();
     const range = getScheduleCalendarRange(currentDate, viewMode);
-    const statuses = Object.entries(statusFilter).filter(([, enabled]) => enabled).map(([status]) => status);
     setCalendarLoading(true);
-    void fetchOrdersForRange({ fromDate: range.fromDate, toDate: range.toDate, statuses, signal: controller.signal })
-      .then(rows => { setCalendarOrders(rows); setCalendarLoading(false); })
-      .catch(error => { if (!controller.signal.aborted) { reportConnectivityError(error); setCalendarLoading(false); } });
+    setCalendarError(false);
+    // Include overdue orders before the visible range in cumulative workload.
+    // Status buttons control the cards, not the production capacity figures.
+    void Promise.all([
+      fetchOrdersForRange({ fromDate: range.fromDate, toDate: range.toDate, signal: controller.signal }),
+      fetchOrdersForRange({ toDate: addDaysJST(range.fromDate, -1), statuses: ["Order request", "Receipt", "In preparation", "Preparation complete", "In production", "Contact"], signal: controller.signal }),
+    ])
+      .then(([visible, overdue]) => { if (!controller.signal.aborted) { setCalendarOrders([...overdue, ...visible]); setCalendarLoading(false); } })
+      .catch(error => { if (!controller.signal.aborted) { reportConnectivityError(error); setCalendarLoading(false); setCalendarError(true); } });
     return () => controller.abort();
-  }, [currentDate, viewMode, statusFilter]);
+  }, [currentDate, viewMode, calendarAttempt]);
 
   // Each of the 42 day cells used to run orders.filter(...) for itself, so a
   // single render scanned the order table 42 times. One grouped pass instead;
@@ -4101,6 +4173,7 @@ const [calendarLoading, setCalendarLoading] = useState(true);
   const year = currentDate.getFullYear();
   const month = currentDate.getMonth();
   const visibleDays = getScheduleCalendarDays(currentDate, viewMode);
+  const capacity = capacityByDate(calendarOrders, visibleDays.map(day => day.dateStr), capacityToday, headcount, workCalendar);
   const gridRows = visibleDays.length / 7;
   const weekdayLabels = lang === "ja" ? ["日", "月", "火", "水", "木", "金", "土"] : ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
   const monthLabel = lang === "ja"
@@ -4116,9 +4189,6 @@ const [calendarLoading, setCalendarLoading] = useState(true);
       .join(" – ");
   const form = panelForm;
   const remainingMins = form ? (form.requiredManhours - form.workedManhours) : 0;
-  const marginDays = form?.deliveryDate
-    ? Math.round((new Date(form.deliveryDate + "T00:00:00").getTime() - Date.now()) / 86400000)
-    : null;
   const prodInfo = form ? productByKey.get(`${form.client}|${form.productName}`) ?? null : null;
 
   const spf = (k: keyof OrderRecord) => (e: string) => { setPanelForm(prev => prev ? { ...prev, [k]: e } : prev); setDirty(true); };
@@ -4134,6 +4204,7 @@ const [calendarLoading, setCalendarLoading] = useState(true);
     try {
       const persisted = await saveOrderDurably(form, profile.id);
       setOrders(prev => prev.map(o => o.id === persisted.id ? persisted : o));
+      setCalendarOrders(prev => prev.map(o => o.id === persisted.id ? persisted : o));
       setPanelForm(current => current?.id === persisted.id ? { ...current, version: persisted.version } : current);
       setDirty(false);
       setSaved(true);
@@ -4164,14 +4235,14 @@ const [calendarLoading, setCalendarLoading] = useState(true);
 
         <ResizeHandle label={t("resizeFilter", lang)} {...filterPanel.handleProps} />
 
-        <main className="page-enter responsive-calendar flex-1 flex flex-col min-h-0 bg-white">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-[#f0f4f8] px-2 py-2 shrink-0 sm:flex-nowrap sm:px-4">
+        <main className="page-enter responsive-calendar min-w-0 flex-1 flex flex-col min-h-0 bg-white">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-[#f0f4f8] px-2 py-2 shrink-0 sm:px-4">
             <div className="flex items-center gap-1 sm:gap-4">
               <div className="flex items-center gap-2 bg-slate-800 text-white px-3 py-1 rounded-sm text-sm">
-                <span className="font-600 whitespace-nowrap">{t("remainingHeads", lang)}</span>
-                <input type="number" min={0} value={headcount} onChange={e => setHeadcount(Number(e.target.value))}
-                  className="w-12 px-1 text-black bg-white rounded-sm text-center focus:outline-none focus:ring-2 focus:ring-[#1a3458]" />
-                <span className="whitespace-nowrap">{t("headsUnit", lang)}</span>
+                <span className="font-600 whitespace-nowrap">{lang === "ja" ? "人数" : "People"}</span>
+                <input aria-label={lang === "ja" ? "人数" : "People"} type="number" min={1} max={999} step={1} value={headcount} onChange={e => { const value = Number(e.target.value); if (Number.isInteger(value) && value >= 1 && value <= 999) setHeadcount(value); }}
+                  className="min-h-11 w-14 px-1 text-black bg-white rounded-sm text-center focus:outline-none focus:ring-2 focus:ring-[#1a3458]" />
+                {lang === "ja" && <span className="whitespace-nowrap">人</span>}
               </div>
             </div>
             <div className="flex items-center gap-4">
@@ -4191,6 +4262,13 @@ const [calendarLoading, setCalendarLoading] = useState(true);
             </div>
           </div>
 
+          <WorkCalendarSettings calendar={workCalendar} onChange={setWorkCalendar} lang={lang} />
+          <div className="flex shrink-0 flex-wrap gap-x-4 gap-y-1 border-b border-slate-200 px-3 py-1 text-xs text-slate-600">
+            <span>{lang === "ja" ? "残り時間(h) = 稼働日 × 時間/日" : "Available (h) = working days × hours/day"}</span>
+            <span>{lang === "ja" ? "残り作業工数(h)/人 = 納期までの残工数 ÷ 人数" : "Workload (h)/person = outstanding work due by date ÷ people"}</span>
+          </div>
+          {calendarError && <div role="alert" className="shrink-0 bg-red-50 px-3 py-2 text-sm text-red-700">{lang === "ja" ? "カレンダーを取得できませんでした。" : "Could not load the calendar."}<button className="min-h-11 px-3 underline" onClick={() => setCalendarAttempt(value => value + 1)}>{lang === "ja" ? "再試行" : "Retry"}</button></div>}
+
           <div className="grid grid-cols-7 border-b-2 border-slate-200 shrink-0">
             {weekdayLabels.map((day, i) => (
               <div key={day} className={`text-center py-1.5 text-sm font-600 text-white ${i === 0 ? "bg-red-600" : i === 6 ? "bg-blue-600" : "bg-slate-700"} border-r border-white/20 last:border-0`}>
@@ -4204,7 +4282,11 @@ const [calendarLoading, setCalendarLoading] = useState(true);
             {visibleDays.map((calDay, i) => {
               const dayOrders = ordersByDay.get(calDay.dateStr) ?? NO_ORDERS;
               return (
-                <div key={i} className={`flex flex-col gap-1 border-r border-b border-slate-200 p-1.5 ${calDay.isCurrentMonth ? "bg-white" : "bg-slate-50"} min-h-[4.5rem]`}>
+                <div key={i} data-calendar-date={calDay.dateStr} className={`flex min-w-0 flex-col gap-1 border-r border-b border-slate-200 p-1.5 ${isWorkingDate(calDay.dateStr, workCalendar) ? (calDay.isCurrentMonth ? "bg-white" : "bg-slate-50") : "bg-rose-50"} min-h-[4.5rem]`}>
+                  <div className="calendar-capacity-strip -mx-1.5 -mt-1.5 grid grid-cols-2 text-[10px] leading-5 text-white">
+                    <span className="bg-slate-500 text-center" title={lang === "ja" ? "本日からの残り時間(h)" : "Available working hours from today"}>{calendarLoading || calendarError ? "…" : `${Math.round((capacity.get(calDay.dateStr)?.availableHours ?? 0) * 10) / 10}h`}</span>
+                    <span className={`text-center ${capacity.get(calDay.dateStr)?.overloaded ? "bg-red-800" : "bg-slate-900"}`} title={lang === "ja" ? "納期までの残り作業工数(h)/人" : "Cumulative outstanding hours per person"}>{calendarLoading || calendarError ? "…" : `${Math.round((capacity.get(calDay.dateStr)?.workloadHoursPerPerson ?? 0) * 10) / 10}h/${lang === "ja" ? "人" : "p"}`}</span>
+                  </div>
                   <span className={`text-xs font-700 leading-none ${!calDay.isCurrentMonth ? "text-slate-400" : i % 7 === 0 ? "text-red-600" : i % 7 === 6 ? "text-blue-600" : "text-slate-700"}`}>
                     {calDay.day}
                   </span>
@@ -4214,11 +4296,11 @@ const [calendarLoading, setCalendarLoading] = useState(true);
                       const bg = SCHEDULE_STATUS_COLORS[o.progress] || "bg-slate-200 text-slate-800 border-slate-300";
                       const isSelected = selectedId === o.id;
                       return (
-                        <div key={o.id} onClick={() => selectBlock(o)}
-                          className={`text-[10px] leading-tight p-1 rounded-sm border cursor-pointer truncate select-none ${bg} ${isSelected ? "ring-2 ring-slate-900" : ""}`}
+                        <button type="button" key={o.id} onClick={() => selectBlock(o)}
+                          className={`min-h-11 text-left text-[11px] leading-snug p-1 rounded-sm border cursor-pointer break-words select-none ${bg} ${isSelected ? "ring-2 ring-slate-900" : ""}`}
                           title={`${o.productName} - ${o.client} · ${lang === "ja" ? PROGRESS_JA[o.progress] ?? o.progress : o.progress}`}>
                           <span className="font-700">{o.requiredManhours}{t("minUnit", lang)}</span> {o.productName}
-                        </div>
+                        </button>
                       );
                     })}
                   </div>
@@ -4299,9 +4381,11 @@ const [calendarLoading, setCalendarLoading] = useState(true);
                   </div>
                 </div>
 
-                <FieldBox label={t("deliveryMargin", lang)}>
-                  <TextInput value={marginDays === null ? "-" : `${marginDays} ${t("dayUnit", lang)}`} readOnly />
+                <FieldBox label={lang === "ja" ? "製作終了日" : "Production end date"}>
+                  <TextInput type="date" value={form.productionEndDate} onChange={spf("productionEndDate")} />
                 </FieldBox>
+                <CapacityMatrix today={capacityToday} target={form.deliveryDate} minutes={remainingMins} calendar={workCalendar} lang={lang} title={lang === "ja" ? "納期まで" : "Until delivery"} />
+                <CapacityMatrix today={capacityToday} target={form.productionEndDate} minutes={remainingMins} calendar={workCalendar} lang={lang} title={lang === "ja" ? "製作終了日まで" : "Until production end"} />
               </div>
               <div className="px-4 py-3 border-t border-slate-200 shrink-0 flex items-center gap-2">
                 {saved && (
@@ -4777,6 +4861,7 @@ export default function App({ lang, setLang }: { lang: Lang; setLang: (lang: Lan
         />}
         {page === "search-billing" && <SearchBillingPage orders={dedupedOrders} setOrders={setOrders} clients={clients} products={products} onNavigate={navigate} billingOrderIds={billingOrderIds} setBillingOrderIds={setBillingOrderIds} lang={lang} setLang={setLang} />}
         {page === "invoice"        && <InvoicePage orders={dedupedOrders} clients={clients} orderIds={billingOrderIds} lang={lang} setLang={setLang} onNavigate={navigate} />}
+        {page === "item-slip"      && <ItemSlipPage orderIds={billingOrderIds} lang={lang} setLang={setLang} onNavigate={navigate} />}
         {page === "client-master"  && <ClientMasterPage
           key={activeScan.stage === "need-client" ? activeScan.orderId : "manual"}
           scanRouting={activeScan}

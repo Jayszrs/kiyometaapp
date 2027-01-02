@@ -519,7 +519,19 @@ select:not([class*="appearance-none"]) {
 @keyframes suggestion-item-in { from { opacity: 0; transform: translateX(-4px); } to { opacity: 1; transform: translateX(0); } }
 @media (prefers-reduced-motion: reduce) { .suggestion-popover, .suggestion-item { animation: none; } }
 .invoice-sender { overflow-wrap: anywhere; }
+.item-slip { padding: 5mm 0; border-bottom: 1px dashed #64748b; break-inside: avoid; }
+.item-slip table { width: 100%; table-layout: fixed; border-collapse: collapse; color: #172c4a; }
+.item-slip td, .item-slip th { border: 1px solid #334155; padding: 10px 12px; font-size: 14px; overflow-wrap: anywhere; }
+.item-slip th { font-weight: 600; background: #f1f5f9; }
+.item-slip td > span:first-child { display: inline-block; min-width: 5em; margin-right: 12px; }
+.item-slip strong { font-weight: 500; }
+.item-slip-blank { display: inline-block; min-height: 1.4em; }
+.schedule-workspace .responsive-calendar button { min-height: 44px; touch-action: manipulation; }
 @media print {
+  .invoice-blocked > * { display: none !important; }
+  .invoice-blocked::before { content: "請求書を印刷できません。取引先ごとに受注を確認してください。 / Cannot print. Check the selected orders and client."; }
+  .item-slip-document { padding: 0 !important; }
+  .item-slip:nth-child(6n) { break-after: page; }
   html, body, #root, .app-route-frame, .route-stage, .print-document-shell {
     height: auto !important;
     min-height: 0 !important;
