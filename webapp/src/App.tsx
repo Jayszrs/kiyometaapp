@@ -592,8 +592,34 @@ function AppShell({ children, onNavigate, showBack = false, backTarget = "home" 
   lang?: "ja" | "en"; setLang?: (l: "ja" | "en") => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const { profile } = useAuth();
   const goBack = useContext(BackNavContext);
+  useEffect(() => {
+    const body = bodyRef.current;
+    const content = body?.querySelector<HTMLElement>(".route-content");
+    if (!content || typeof content.animate !== "function") return;
+    let secondFrame = 0;
+    const firstFrame = window.requestAnimationFrame(() => {
+      secondFrame = window.requestAnimationFrame(() => {
+        const backwards = content.closest(".route-stage")?.classList.contains("route-back");
+        const animation = content.animate(
+          [{ transform: `scale(${backwards ? 1.025 : 0.975})` }, { transform: "scale(1)" }],
+          { duration: 260, easing: "cubic-bezier(0.2, 0.7, 0.2, 1)", fill: "both" },
+        );
+        content.dataset.routeZoom = "running";
+        void animation.finished.then(() => {
+          if (content.dataset.routeZoom === "running") content.dataset.routeZoom = "finished";
+        }).catch(() => {});
+      });
+    });
+    return () => {
+      window.cancelAnimationFrame(firstFrame);
+      if (secondFrame) window.cancelAnimationFrame(secondFrame);
+      delete content.dataset.routeZoom;
+      content.getAnimations().forEach(animation => animation.cancel());
+    };
+  }, [activePage]);
   return (
     <div className={`flex flex-col h-full bg-[#f5f6f8] ${noPrint ? "print-document-shell" : ""}`} style={{ fontFamily: "'Work Sans', system-ui, sans-serif" }}>
       <NavDrawer open={menuOpen} onClose={() => setMenuOpen(false)} onNavigate={onNavigate} lang={lang} activePage={activePage} />
@@ -632,7 +658,7 @@ function AppShell({ children, onNavigate, showBack = false, backTarget = "home" 
           <UserMenuButton onNavigate={onNavigate} lang={lang ?? "ja"} />
         </div>
       </header>
-      <div className="app-shell-body flex-1 overflow-hidden min-h-0 flex flex-col">
+      <div ref={bodyRef} className="app-shell-body flex-1 overflow-hidden min-h-0 flex flex-col">
         {children}
       </div>
     </div>

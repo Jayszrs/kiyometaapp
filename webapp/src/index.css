@@ -210,19 +210,7 @@ input[type="range"]:focus-visible::-moz-range-thumb {
   overscroll-behavior: contain;
 }
 .route-stage .route-content {
-  animation: route-content-zoom 220ms ease-out;
   transform-origin: center center;
-}
-.route-stage.route-back .route-content {
-  animation-name: route-content-zoom-back;
-}
-@keyframes route-content-zoom {
-  from { transform: scale(.975); }
-  to { transform: scale(1); }
-}
-@keyframes route-content-zoom-back {
-  from { transform: scale(1.025); }
-  to { transform: scale(1); }
 }
 
 input, select, textarea {
